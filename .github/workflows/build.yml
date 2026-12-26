@@ -83,12 +83,10 @@ jobs:
           buildtools="$ANDROID_HOME/build-tools/34.0.0"
           test -x "$buildtools/zipalign"
           "$buildtools/zipalign" -p 4 -f /tmp/slim-unaligned.apk /tmp/slim-aligned.apk
-          keytool -genkeypair -v -keystore /tmp/debug.keystore -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US" >/tmp/keytool.txt 2>&1
+          test -f keystore/debug.keystore
           apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)
           test -n "$apksigner"
-          bash "$apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android \
+          bash "$apksigner" sign --ks keystore/debug.keystore --ks-pass pass:android --key-pass pass:android \
             --ks-key-alias androiddebugkey --out /tmp/slim-signed.apk /tmp/slim-aligned.apk
           mv /tmp/slim-signed.apk "$apk"
           echo "slim apk: $(stat -c %s "$apk") bytes"
@@ -253,11 +251,9 @@ jobs:
           python tools/slim_apk.py "$apk" /tmp/test-unaligned.apk --arch x86_64
           buildtools="$ANDROID_HOME/build-tools/34.0.0"
           "$buildtools/zipalign" -p 4 -f /tmp/test-unaligned.apk /tmp/test-aligned.apk
-          keytool -genkeypair -v -keystore /tmp/test.keystore -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US" >/tmp/keytool-test.txt 2>&1
+          test -f keystore/debug.keystore
           apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)
-          bash "$apksigner" sign --ks /tmp/test.keystore --ks-pass pass:android --key-pass pass:android \
+          bash "$apksigner" sign --ks keystore/debug.keystore --ks-pass pass:android --key-pass pass:android \
             --ks-key-alias androiddebugkey --out /tmp/test-signed.apk /tmp/test-aligned.apk
           mv /tmp/test-signed.apk /tmp/muxtest.apk
           ls -l /tmp/muxtest.apk
