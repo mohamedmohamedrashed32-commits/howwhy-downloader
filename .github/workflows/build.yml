@@ -4,7 +4,30 @@ on:
 permissions:
   contents: read
 jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libgl1 libgles2 libmtdev1
+          python -m pip install 'kivy==2.3.1' 'yt-dlp==2026.10.21'
+      - name: Run quality-list and download tests
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python tests/test_v2.py
+
   build:
+    needs: unit
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
@@ -75,4 +98,176 @@ jobs:
           name: apk
           path: bin/*.apk
           if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      TEST_PACKAGE: com.howandwhy.howwhymuxtest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext ffmpeg libpulse0 libnss3 libx11-6 libxcomposite1 libxcursor1 libxi6 libxtst6 libgbm1
+      - name: Build fixtures and the merge test app
+        run: |
+          set -euo pipefail
+          rm -rf muxtest
+          mkdir -p muxtest
+          ffmpeg -v error -f lavfi -i testsrc=size=320x240:rate=15 -t 3 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -movflags frag_keyframe+empty_moov+default_base_moof -y muxtest/vid.mp4
+          ffmpeg -v error -f lavfi -i sine=frequency=440:duration=3 -c:a aac -b:a 96k -y muxtest/aud.m4a
+          ffprobe -v error -show_entries stream=codec_type,codec_name -of csv muxtest/vid.mp4
+          ffprobe -v error -show_entries stream=codec_type,codec_name -of csv muxtest/aud.m4a
+          cp main.py muxtest/app_main.py
+          cp Cairo-Regular.ttf Cairo-Bold.ttf muxtest/
+          cat > muxtest/buildozer.spec <<'SPEC'
+          [app]
+          title = Mux Test
+          package.name = howwhymuxtest
+          package.domain = com.howandwhy
+          source.dir = .
+          source.include_exts = py,ttf,mp4,m4a
+          version = 0.1
+          requirements = python3,kivy==2.3.1,android,pyjnius
+          android.api = 34
+          android.minapi = 30
+          android.archs = x86_64
+          android.accept_sdk_license = True
+          android.private_storage = True
+          SPEC
+          cat > muxtest/main.py <<'HARNESS'
+          import os
+          import traceback
+          from pathlib import Path
+          os.environ.setdefault("KIVY_NO_ARGS", "1")
+          from kivy.app import App
+          from kivy.clock import Clock
+          from kivy.uix.label import Label
+          RESULTS = []
+          def where():
+              try:
+                  from android.storage import app_storage_path
+                  return Path(app_storage_path())
+              except Exception:
+                  return Path(os.getcwd())
+          def check(name, ok, detail=""):
+              RESULTS.append(("PASS " if ok else "FAIL ") + name + (" " + str(detail) if detail else ""))
+              print("MUXTEST " + RESULTS[-1], flush=True)
+          FORMATS = [
+              {"format_id": "137", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "filesize": 50_000_000},
+              {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 129, "filesize": 4_000_000},
+              {"format_id": "18", "ext": "mp4", "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "height": 360, "filesize": 9_000_000},
+              {"format_id": "251", "ext": "webm", "vcodec": "none", "acodec": "opus", "abr": 140, "filesize": 3_500_000},
+              {"format_id": "313", "ext": "webm", "vcodec": "vp9", "acodec": "none", "height": 2160, "filesize": 90_000_000},
+          ]
+          def fixture(name):
+              for base in (Path(os.getcwd()), where(), where() / "app"):
+                  candidate = base / name
+                  if candidate.is_file():
+                      return candidate
+              raise OSError("fixture not found: " + name)
+          def run_checks():
+              try:
+                  import app_main
+                  rows = app_main.build_rows(FORMATS, True)
+                  by_id = {r["id"]: r for r in rows}
+                  check("android list offers split video", "137" in by_id, list(by_id))
+                  check("split row is a merge row", by_id.get("137", {}).get("kind") == "merge")
+                  check("split row pairs the m4a track", by_id.get("137", {}).get("audio_id") == "140")
+                  check("vp9 split video stays hidden", "313" not in by_id)
+                  check("progressive video kept", "18" in by_id)
+                  video, audio = fixture("vid.mp4"), fixture("aud.m4a")
+                  check("fixtures present", video.stat().st_size > 0 and audio.stat().st_size > 0)
+                  out = where() / "merged.mp4"
+                  app_main.mux_mp4_android(video, audio, out)
+                  check("merged file written", out.is_file() and out.stat().st_size > 0, out.stat().st_size)
+                  check("merged file is an mp4", out.read_bytes()[4:8] == b"ftyp")
+              except Exception:
+                  check("exception", False, traceback.format_exc().replace("\n", " | ")[-700:])
+              finally:
+                  text = "\n".join(RESULTS)
+                  (where() / "result.txt").write_text(text)
+                  good = bool(RESULTS) and all(line.startswith("PASS") for line in RESULTS)
+                  print("MUXTEST RESULT " + ("PASS" if good else "FAIL"), flush=True)
+          class Harness(App):
+              def build(self):
+                  Clock.schedule_once(lambda *_: self.go(), 1.0)
+                  return Label(text="merge test")
+              def go(self):
+                  import threading
+                  threading.Thread(target=run_checks, daemon=True).start()
+          Harness().run()
+          HARNESS
+          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.commit = 58d21141f17c889bf8585f5665921d72028f8831" muxtest/buildozer.spec
+          grep -n 'archs\|package.name\|include_exts' muxtest/buildozer.spec
+      - name: Build test APK
+        run: |
+          set -euo pipefail
+          python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
+          test -x "$sdkmanager"
+          sudo install -d "$ANDROID_HOME/tools/bin"
+          printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$sdkmanager" | sudo tee "$ANDROID_HOME/tools/bin/sdkmanager" >/dev/null
+          sudo chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
+          cd muxtest
+          buildozer android debug
+          ls -l bin/
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Boot emulator
+        run: |
+          set -euo pipefail
+          sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1 || tail -30 /tmp/sdk-image.txt
+          avdmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/avdmanager" -type f -print -quit)
+          test -x "$avdmanager"
+          echo no | "$avdmanager" create avd -n muxtest -k "system-images;android-30;default;x86_64" --force >/tmp/avd.txt 2>&1 || tail -20 /tmp/avd.txt
+          nohup "$ANDROID_HOME/emulator/emulator" -avd muxtest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >/tmp/emulator.log 2>&1 &
+          adb start-server
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -q 1; do sleep 5; done'
+          adb shell getprop ro.product.cpu.abi
+          adb shell getprop ro.build.version.sdk
+      - name: Run merge test on the emulator
+        run: |
+          set -euo pipefail
+          apk=$(ls muxtest/bin/*.apk | head -1)
+          adb install -r "$apk"
+          adb shell pm list packages | grep -F "$TEST_PACKAGE"
+          adb logcat -c
+          adb shell am start -n "$TEST_PACKAGE/org.kivy.android.PythonActivity"
+          timeout 240 bash -c 'until adb logcat -d | grep -q "MUXTEST RESULT"; do sleep 5; done'
+          adb logcat -d | grep -F "MUXTEST"
+          adb shell run-as "$TEST_PACKAGE" cat files/result.txt > result.txt || true
+          cat result.txt
+          grep -q "MUXTEST RESULT PASS" <(adb logcat -d) || { adb logcat -d | tail -80; exit 1; }
+          adb shell run-as "$TEST_PACKAGE" cat files/merged.mp4 > merged.mp4
+          ls -l merged.mp4
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height -of csv merged.mp4
+          ffprobe -v error -show_entries stream=codec_type -of csv merged.mp4 | grep -q video
+          ffprobe -v error -show_entries stream=codec_type -of csv merged.mp4 | grep -q audio
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() }}
+        with:
+          name: merge-test-output
+          path: |
+            result.txt
+            merged.mp4
+          if-no-files-found: warn
           retention-days: 7
