@@ -9,9 +9,11 @@ import sys
 import zipfile
 from pathlib import Path
 
-# Each of these was checked against the app: no audio playback, no image files,
-# and yt-dlp guards its sqlite3 import (we never hand it browser cookies).
-DROPPED_LIBS = ("libSDL2_mixer.so", "libSDL2_image.so", "libsqlite3.so")
+# yt-dlp guards its sqlite3 import and we never hand it browser cookies, so the
+# SQLite library is dead weight. SDL2_image and SDL2_mixer are kept: they touch
+# Kivy's window and audio providers, and no Android device has proven that the
+# app starts without them.
+DROPPED_LIBS = ("libsqlite3.so",)
 LIMIT = 26_214_400
 TARGET = 25_000_000
 
