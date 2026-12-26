@@ -414,14 +414,16 @@ class DownloaderApp(App):
                 if fmt.get("abr"):
                     short = f"{fmt['abr']} kbps  {short}"
             else:
-                kind = "video_only" if acodec == "none" else "video"
-                track = ("بدون صوت" if kind == "video_only" else "مع صوت") if acodec else "فيديو"
-                short = ar(track)
+                # No muxer in v1. Only advertise video when a sound track is known.
+                if not acodec or acodec == "none":
+                    continue
+                kind = "video"
+                short = ar("مع صوت")
                 if fmt.get("height"):
                     short = f"{fmt['height']}p  {short}"
             label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
             rows.append({"id": fmt["format_id"], "label": label, "short": short, "size": size or 0, "kind": kind})
-        rows.sort(key=lambda r: ({"video": 0, "audio": 1, "video_only": 2}[r["kind"]], -r["size"]))
+        rows.sort(key=lambda r: (r["kind"] != "video", -r["size"]))
         self.scanned_url = url
         self.rows = rows
         self.selected = 0 if rows else -1
@@ -455,7 +457,7 @@ class DownloaderApp(App):
         try:
             import yt_dlp
 
-            suffix = {"audio": "صوت", "video": "فيديو", "video_only": "فيديو بدون صوت"}[chosen["kind"]]
+            suffix = {"audio": "صوت", "video": "فيديو"}[chosen["kind"]]
             with tempfile.TemporaryDirectory(dir=app_files_dir()) as staging:
                 opts = self.ydl_options(
                     outtmpl=str(Path(staging) / ("%(title).70s [%(id)s] (" + suffix + ").%(ext)s")),
