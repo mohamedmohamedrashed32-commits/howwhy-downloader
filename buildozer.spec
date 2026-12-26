@@ -1,5 +1,5 @@
 [app]
-title = How & Why Downloader
+title = How &amp; Why Downloader
 package.name = howwhydownloader
 package.domain = com.howandwhy
 source.dir = .
