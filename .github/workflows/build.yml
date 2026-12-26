@@ -26,6 +26,20 @@ jobs:
           sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext fonts-dejavu-core
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf .
           cp /usr/share/doc/fonts-dejavu-core/copyright DejaVu-License.txt
+      - name: Stage pinned Python packages
+        run: |
+          deps="$RUNNER_TEMP/nazel-python"
+          python -m pip install --target "$deps" --only-binary=:all: --no-deps --no-compile \
+            yt-dlp==2026.10.21 certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
+          cp -r "$deps"/{yt_dlp,certifi,arabic_reshaper,bidi,six.py} .
+          cp "$deps/yt_dlp-2026.10.21.dist-info/licenses/LICENSE" yt-dlp-license.txt
+          cp "$deps/certifi-2026.11.20.dist-info/licenses/LICENSE" certifi-license.txt
+          cp "$deps/arabic_reshaper-3.0.0.dist-info/LICENSE" arabic-reshaper-license.txt
+          cp "$deps/python_bidi-0.4.2.dist-info/COPYING" python-bidi-copying.txt
+          cp "$deps/python_bidi-0.4.2.dist-info/COPYING.LESSER" python-bidi-license.txt
+          cp "$deps/six-1.17.0.dist-info/LICENSE" six-license.txt
+          python -c 'import arabic_reshaper, bidi.algorithm, certifi, yt_dlp; from pathlib import Path; assert Path(certifi.where()).is_file()'
+          sed -i 's/^requirements = .*/requirements = python3,kivy==2.3.1,android,pyjnius/; s/^source.include_exts = .*/source.include_exts = py,png,jpg,kv,atlas,json,txt,ttf,pem/' buildozer.spec
       - name: Build debug APK
         run: |
           python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
