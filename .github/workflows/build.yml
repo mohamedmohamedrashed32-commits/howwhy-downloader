@@ -279,7 +279,14 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
           "$sdkmanager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" >/tmp/sdk-tools.txt 2>&1 || tail -30 /tmp/sdk-tools.txt
-          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1 || { tail -30 /tmp/sdk-image.txt; df -h /; exit 1; }
+          set +e
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1
+          rc=$?
+          set -e
+          echo "sdkmanager exit code: $rc"
+          grep -iE 'warning|error|failed|not found' /tmp/sdk-image.txt | head -5 || true
+          df -h /
+          test -d "$ANDROID_HOME/system-images/android-30/default/x86_64"
           df -h /
           test -d "$ANDROID_HOME/system-images/android-30/default/x86_64"
           avdmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/avdmanager" -type f -print -quit)
