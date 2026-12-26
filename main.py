@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 os.environ.setdefault("KIVY_NO_ARGS", "1")
+os.environ.setdefault("YTDLP_NO_PLUGINS", "1")
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -228,6 +229,184 @@ def app_files_dir():
     return Path.home()
 
 
+def stage_dir():
+    if platform == "android":
+        from jnius import autoclass
+
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        return Path(activity.getCacheDir().getAbsolutePath())
+    return app_files_dir()
+
+
+def mux_mp4_android(video, audio, output):
+    """Remux compatible, clear AVC/AAC samples without decoding or re-encoding."""
+    from jnius import autoclass
+
+    Extractor = autoclass("android.media.MediaExtractor")
+    Muxer = autoclass("android.media.MediaMuxer")
+    MuxerFormat = autoclass("android.media.MediaMuxer$OutputFormat")
+    BufferInfo = autoclass("android.media.MediaCodec$BufferInfo")
+    Codec = autoclass("android.media.MediaCodec")
+    ByteBuffer = autoclass("java.nio.ByteBuffer")
+    expected = ((video, "video/avc"), (audio, "audio/mp4a-latm"))
+    opened = []
+    tracks = []
+    muxer = None
+    try:
+        for filename, mime in expected:
+            extractor = Extractor()
+            opened.append(extractor)
+            extractor.setDataSource(str(filename))
+            idx = next((i for i in range(extractor.getTrackCount())
+                        if extractor.getTrackFormat(i).getString("mime") == mime), None)
+            if idx is None:
+                raise OSError("The downloaded file does not contain a compatible audio or video track")
+            fmt = extractor.getTrackFormat(idx)
+            extractor.selectTrack(idx)
+            if extractor.getSampleSize() <= 0 or extractor.getSampleTime() < 0:
+                raise OSError("The downloaded track has no valid media samples")
+            tracks.append((extractor, fmt, mime))
+
+        start_us = min(ext.getSampleTime() for ext, _, _ in tracks)
+        muxer = Muxer(str(output), MuxerFormat.MUXER_OUTPUT_MPEG_4)
+        rotation = next((fmt.getInteger("rotation-degrees") for _, fmt, mime in tracks
+                         if mime == "video/avc" and fmt.containsKey("rotation-degrees")), 0)
+        if rotation in (90, 180, 270):
+            muxer.setOrientationHint(rotation)
+        active = [(ext, muxer.addTrack(fmt), mime) for ext, fmt, mime in tracks]
+        muxer.start()
+
+        capacity = 1024 * 1024
+        buffer = ByteBuffer.allocateDirect(capacity)
+        sample = BufferInfo()
+        counts = {idx: 0 for _, idx, _ in active}
+        while active:
+            i = min(range(len(active)), key=lambda k: active[k][0].getSampleTime())
+            extractor, idx, mime = active[i]
+            pts = extractor.getSampleTime()
+            size = extractor.getSampleSize()
+            if pts < 0 or size < 0:
+                active.pop(i)
+                continue
+            flags = extractor.getSampleFlags()
+            if flags & (Extractor.SAMPLE_FLAG_ENCRYPTED | Extractor.SAMPLE_FLAG_PARTIAL_FRAME):
+                raise OSError("The media contains unsupported samples")
+            if size > 32 * 1024 * 1024:
+                raise OSError("A media sample is too large to merge safely")
+            if size > capacity:
+                capacity = 1 << (size - 1).bit_length()
+                buffer = ByteBuffer.allocateDirect(capacity)
+            buffer.clear()
+            if extractor.readSampleData(buffer, 0) != size:
+                raise OSError("The media sample could not be read in full")
+            if size:
+                sync = Codec.BUFFER_FLAG_KEY_FRAME if flags & Extractor.SAMPLE_FLAG_SYNC else 0
+                if mime == "video/avc" and counts[idx] == 0 and not sync:
+                    raise OSError("The first video sample is not a key frame")
+                sample.set(0, size, pts - start_us, sync)
+                muxer.writeSampleData(idx, buffer, sample)
+                counts[idx] += 1
+            if not extractor.advance():
+                active.pop(i)
+        if not all(counts.values()):
+            raise OSError("The merge did not include both audio and video")
+        muxer.stop()
+        muxer.release()
+        muxer = None
+    finally:
+        for item in opened + ([muxer] if muxer is not None else []):
+            try:
+                item.release()
+            except Exception:
+                pass
+    if not Path(output).is_file() or Path(output).stat().st_size == 0:
+        raise OSError("The merged file is empty")
+    check = Extractor()
+    try:
+        check.setDataSource(str(output))
+        for _, mime in expected:
+            idx = next((i for i in range(check.getTrackCount())
+                        if check.getTrackFormat(i).getString("mime") == mime), None)
+            if idx is None:
+                raise OSError("Merged file is missing an audio or video track")
+            check.selectTrack(idx)
+            if check.getSampleSize() <= 0:
+                raise OSError("The merged track is empty")
+            check.unselectTrack(idx)
+            check.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
+    finally:
+        check.release()
+
+
+def compatible_merge_audio(formats):
+    def bitrate(fmt):
+        return fmt.get("abr") or fmt.get("tbr") or 0
+
+    candidates = [fmt for fmt in formats
+                  if fmt.get("format_id") and fmt.get("vcodec") == "none"
+                  and fmt.get("ext") == "m4a" and not fmt.get("has_drm")
+                  and (fmt.get("acodec") or "").lower().startswith(("mp4a.40.", "aac"))]
+    return max(candidates, key=lambda f: (bitrate(f), f.get("asr") or 0), default=None)
+
+
+MEDIA_MIME = {
+    ".mp4": "video/mp4",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".opus": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".aac": "audio/aac",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".mov": "video/quicktime",
+}
+
+
+def build_rows(formats, allow_merge):
+    """List the qualities we can actually finish on this device."""
+    rows = []
+    audio = compatible_merge_audio(formats) if allow_merge else None
+    for fmt in formats:
+        size = fmt.get("filesize") or fmt.get("filesize_approx")
+        ext = (fmt.get("ext") or "").lower()
+        vcodec = fmt.get("vcodec")
+        acodec = fmt.get("acodec")
+        if (vcodec == "none" and acodec == "none") or ext in {"", "mhtml", "jpg", "png"}:
+            continue
+        if not fmt.get("format_id") or fmt.get("has_drm"):
+            continue
+        audio_ext = ext in {"m4a", "mp3", "opus", "aac", "wav", "flac", "ogg", "oga"}
+        if vcodec == "none" or (vcodec is None and audio_ext):
+            kind = "audio"
+            short = ar("صوت")
+            if fmt.get("abr"):
+                short = f"{fmt['abr']} kbps  {short}"
+        else:
+            kind = "video"
+            if acodec == "none":
+                # Video without sound is only offered when we can merge a track into it.
+                if (not audio or ext != "mp4" or not vcodec
+                        or not vcodec.lower().startswith(("avc1", "avc3", "h264"))):
+                    continue
+                kind = "merge"
+                size = (size or 0) + (audio.get("filesize") or audio.get("filesize_approx") or 0)
+                short = ar("مع دمج الصوت")
+            elif not acodec:
+                continue
+            else:
+                short = ar("مع صوت")
+            if fmt.get("height"):
+                short = f"{fmt['height']}p  {short}"
+        label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
+        rows.append({"id": fmt["format_id"], "label": label, "short": short, "size": size or 0,
+                     "kind": kind, "audio_id": audio["format_id"] if kind == "merge" else None})
+    rows.sort(key=lambda r: (r["kind"] == "audio", -r["size"]))
+    return rows
+
+
 def publish_download(source):
     if platform != "android":
         folder = Path.home() / "Downloads" / "HowWhyDownloader"
@@ -248,7 +427,8 @@ def publish_download(source):
     values = autoclass("android.content.ContentValues")()
     Downloads = autoclass("android.provider.MediaStore$Downloads")
     values.put("_display_name", source.name)
-    values.put("mime_type", mimetypes.guess_type(source.name)[0] or "application/octet-stream")
+    values.put("mime_type", MEDIA_MIME.get(source.suffix.lower())
+                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
     values.put("relative_path", "Download/HowWhyDownloader/")
     values.put("is_pending", "1")
     uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
@@ -262,7 +442,8 @@ def publish_download(source):
             shutil.copyfileobj(input_file, output)
         values.clear()
         values.put("is_pending", "0")
-        resolver.update(uri, values, None, None)
+        if resolver.update(uri, values, None, None) != 1:
+            raise OSError("Android could not finish publishing the download")
     except Exception:
         resolver.delete(uri, None, None)
         raise
@@ -397,33 +578,7 @@ class DownloaderApp(App):
             self.say(ar("فشل الفحص: ") + str(error)[:70])
             return
 
-        rows = []
-        for fmt in info.get("formats") or []:
-            size = fmt.get("filesize") or fmt.get("filesize_approx")
-            ext = (fmt.get("ext") or "").lower()
-            vcodec = fmt.get("vcodec")
-            acodec = fmt.get("acodec")
-            if (vcodec == "none" and acodec == "none") or ext in {"", "mhtml", "jpg", "png"}:
-                continue
-            if not fmt.get("format_id"):
-                continue
-            audio_ext = ext in {"m4a", "mp3", "opus", "aac", "wav", "flac", "ogg", "oga"}
-            if vcodec == "none" or (vcodec is None and audio_ext):
-                kind = "audio"
-                short = ar("صوت")
-                if fmt.get("abr"):
-                    short = f"{fmt['abr']} kbps  {short}"
-            else:
-                # No muxer in v1. Only advertise video when a sound track is known.
-                if not acodec or acodec == "none":
-                    continue
-                kind = "video"
-                short = ar("مع صوت")
-                if fmt.get("height"):
-                    short = f"{fmt['height']}p  {short}"
-            label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
-            rows.append({"id": fmt["format_id"], "label": label, "short": short, "size": size or 0, "kind": kind})
-        rows.sort(key=lambda r: (r["kind"] != "video", -r["size"]))
+        rows = build_rows(info.get("formats") or [], platform == "android")
         self.scanned_url = url
         self.rows = rows
         self.selected = 0 if rows else -1
@@ -453,39 +608,54 @@ class DownloaderApp(App):
         self.say(ar("بيتحمل..."))
         threading.Thread(target=self._download, args=(url, chosen), daemon=True).start()
 
+    def _download_one(self, url, format_id, folder, suffix, lo, hi):
+        import yt_dlp
+
+        folder.mkdir()
+        opts = self.ydl_options(
+            outtmpl=str(folder / ("%(title).70s [%(id)s] (" + suffix + ").%(ext)s")),
+            format=lambda ctx: (fmt for fmt in ctx.get("formats", []) if fmt.get("format_id") == format_id),
+            progress_hooks=[lambda data: self._hook(data, lo, hi)],
+        )
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            result = ydl.download([url])
+        outputs = [p for p in folder.iterdir() if p.is_file() and p.stat().st_size > 0
+                   and p.suffix not in {".part", ".ytdl", ".tmp"}]
+        if result != 0 or len(outputs) != 1:
+            raise OSError("No complete media file was downloaded")
+        return outputs[0]
+
     def _download(self, url, chosen):
         try:
-            import yt_dlp
-
-            suffix = {"audio": "صوت", "video": "فيديو"}[chosen["kind"]]
-            with tempfile.TemporaryDirectory(dir=app_files_dir()) as staging:
-                opts = self.ydl_options(
-                    outtmpl=str(Path(staging) / ("%(title).70s [%(id)s] (" + suffix + ").%(ext)s")),
-                    format=chosen["id"],
-                    progress_hooks=[self._hook],
-                )
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    result = ydl.download([url])
-                outputs = [path for path in Path(staging).iterdir() if path.is_file() and path.stat().st_size > 0]
-                if result != 0 or len(outputs) != 1:
-                    raise OSError("No complete media file was downloaded")
-                target = publish_download(outputs[0])
-            self.busy = False
+            with tempfile.TemporaryDirectory(dir=stage_dir()) as staging:
+                root = Path(staging)
+                if chosen["kind"] == "merge":
+                    video = self._download_one(url, chosen["id"], root / "video", "فيديو", 0, 65)
+                    audio = self._download_one(url, chosen["audio_id"], root / "audio", "صوت", 65, 85)
+                    self.say(ar("بيدمج الفيديو والصوت..."))
+                    output = root / (video.stem.replace(" (فيديو)", "") + ".mp4")
+                    mux_mp4_android(video, audio, output)
+                else:
+                    suffix = "صوت" if chosen["kind"] == "audio" else "فيديو"
+                    output = self._download_one(url, chosen["id"], root / "media", suffix, 0, 92)
+                self.set_progress(95)
+                target = publish_download(output)
             self.set_progress(100)
             self.say(ar("تم التحميل في: ") + str(target))
         except Exception as error:
-            self.busy = False
+            self.set_progress(0)
             self.say(ar("فشل التحميل: ") + str(error)[:70])
+        finally:
+            self.busy = False
 
-    def _hook(self, data):
+    def _hook(self, data, lo, hi):
         if data.get("status") == "downloading":
             total = data.get("total_bytes") or data.get("total_bytes_estimate")
             done = data.get("downloaded_bytes", 0)
             if total:
-                self.set_progress(done * 100.0 / total)
+                self.set_progress(lo + min(1.0, done / total) * (hi - lo))
         elif data.get("status") == "finished":
-            self.set_progress(100)
-            self.say(ar("بيجهز الملف..."))
+            self.set_progress(hi)
 
 
 if __name__ == "__main__":
