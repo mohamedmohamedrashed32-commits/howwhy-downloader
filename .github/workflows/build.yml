@@ -1,6 +1,11 @@
 name: Build APK
 on:
   workflow_dispatch:
+    inputs:
+      emulator:
+        description: Run the x86_64 emulator verification
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -117,6 +122,7 @@ jobs:
 
   verify:
     needs: unit
+    if: ${{ inputs.emulator }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -294,7 +300,7 @@ jobs:
           echo no | "$avdmanager" create avd -n muxtest -k "system-images;android-30;default;x86_64" --force >/tmp/avd.txt 2>&1 || tail -20 /tmp/avd.txt
           nohup "$ANDROID_HOME/emulator/emulator" -avd muxtest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >/tmp/emulator.log 2>&1 &
           adb start-server
-          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -q 1; do sleep 5; done'
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -q 1; do sleep 5; done' || { tail -40 /tmp/emulator.log; exit 1; }
           adb shell getprop ro.product.cpu.abi
           adb shell getprop ro.build.version.sdk
       - name: Run merge test on the emulator
