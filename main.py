@@ -2,6 +2,7 @@
 Dark glass UI. Same job as the Termux script: scan qualities with sizes, then
 download video or audio into the phone's Download folder.
 """
+import logging
 import mimetypes
 import os
 import shutil
@@ -40,6 +41,10 @@ except Exception:  # pragma: no cover
 
     def ar(text):
         return text
+
+
+media_log = logging.getLogger("nazel.yt_dlp")
+media_log.setLevel(logging.WARNING)
 
 
 KV = """
@@ -336,6 +341,8 @@ class DownloaderApp(App):
         opts = {
             "noplaylist": True,
             "quiet": True,
+            "logger": media_log,
+            "plugin_dirs": [],
             "no_warnings": True,
             "windowsfilenames": True,
         }
