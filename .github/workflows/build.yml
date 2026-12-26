@@ -225,6 +225,13 @@ jobs:
           cd muxtest
           buildozer android debug
           ls -l bin/
+      - name: Free disk space for the emulator
+        run: |
+          set -euo pipefail
+          cp muxtest/bin/*.apk /tmp/muxtest.apk
+          ls -l /tmp/muxtest.apk
+          rm -rf muxtest/.buildozer "$HOME/.buildozer" "$HOME/.gradle" "$HOME/.cache/pip"
+          df -h /
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -234,8 +241,12 @@ jobs:
       - name: Boot emulator
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
-          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1 || tail -30 /tmp/sdk-image.txt
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" >/tmp/sdk-tools.txt 2>&1 || tail -30 /tmp/sdk-tools.txt
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1 || { tail -30 /tmp/sdk-image.txt; df -h /; exit 1; }
+          df -h /
+          test -d "$ANDROID_HOME/system-images/android-30/default/x86_64"
           avdmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/avdmanager" -type f -print -quit)
           test -x "$avdmanager"
           echo no | "$avdmanager" create avd -n muxtest -k "system-images;android-30;default;x86_64" --force >/tmp/avd.txt 2>&1 || tail -20 /tmp/avd.txt
@@ -247,8 +258,8 @@ jobs:
       - name: Run merge test on the emulator
         run: |
           set -euo pipefail
-          apk=$(ls muxtest/bin/*.apk | head -1)
-          adb install -r "$apk"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          adb install -r /tmp/muxtest.apk
           adb shell pm list packages | grep -F "$TEST_PACKAGE"
           adb logcat -c
           adb shell am start -n "$TEST_PACKAGE/org.kivy.android.PythonActivity"
