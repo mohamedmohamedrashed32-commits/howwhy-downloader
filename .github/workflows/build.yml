@@ -41,6 +41,7 @@ jobs:
           python -c 'import arabic_reshaper, bidi.algorithm, certifi, yt_dlp; from pathlib import Path; assert Path(certifi.where()).is_file()'
           sed -i 's/^requirements = .*/requirements = python3,kivy==2.3.1,android,pyjnius/; s/^source.include_exts = .*/source.include_exts = py,png,jpg,kv,atlas,json,txt,ttf,pem/' buildozer.spec
       - name: Build debug APK
+        id: android_build
         run: |
           python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
           test -d "$ANDROID_HOME/platforms/android-34"
@@ -69,6 +70,7 @@ jobs:
           echo "APK: ${apk[0]} ($apk_bytes bytes)"
           sha256sum "${apk[0]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
         with:
           name: apk
           path: bin/*.apk
