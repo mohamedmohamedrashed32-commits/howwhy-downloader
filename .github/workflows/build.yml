@@ -23,12 +23,12 @@ jobs:
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip autoconf automake autopoint libtool pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext fonts-dejavu-core
+          sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext fonts-dejavu-core
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf .
           cp /usr/share/doc/fonts-dejavu-core/copyright DejaVu-License.txt
       - name: Build debug APK
         run: |
-          python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
+          python -m pip install buildozer==1.6.0 'Cython==3.0.12' setuptools
           test -d "$ANDROID_HOME/platforms/android-34"
           test -x "$ANDROID_HOME/build-tools/34.0.0/aidl"
           sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
@@ -37,7 +37,7 @@ jobs:
           printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$sdkmanager" | sudo tee "$ANDROID_HOME/tools/bin/sdkmanager" >/tmp/sdkmanager-wrapper.txt
           sudo chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
           "$ANDROID_HOME/tools/bin/sdkmanager" --version
-          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
+          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.commit = 58d21141f17c889bf8585f5665921d72028f8831" buildozer.spec
           buildozer android debug
       - name: Verify APK
         run: |
