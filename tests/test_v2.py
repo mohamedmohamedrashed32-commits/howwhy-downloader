@@ -1,9 +1,7 @@
-"""Desktop checks for the v2 quality list and the yt-dlp format selection."""
-import os, sys, tempfile, threading, http.server, socketserver, functools, hashlib
+"""Desktop checks for the quality list and the yt-dlp format selection."""
+import functools, http.server, os, socketserver, sys, tempfile, threading
 from pathlib import Path
 
-os.environ.setdefault("KIVY_NO_ARGS", "1")
-os.environ.setdefault("KIVY_NO_CONSOLELOG", "1")
 sys.path.insert(0, os.environ.get("APP_DIR", str(Path(__file__).resolve().parents[1])))
 
 import main  # noqa: E402
@@ -28,11 +26,9 @@ failures = []
 
 
 def check(name, condition, detail=""):
-    if condition:
-        print(f"PASS {name}")
-    else:
+    print(("PASS " if condition else "FAIL ") + name + ("" if condition else " " + str(detail)))
+    if not condition:
         failures.append(name)
-        print(f"FAIL {name} {detail}")
 
 
 rows = main.build_rows(YT, False)
@@ -46,7 +42,8 @@ by_id = {r["id"]: r for r in rows}
 check("android list offers 1080p split video", "137" in by_id, list(by_id))
 check("1080p row is a merge row", by_id.get("137", {}).get("kind") == "merge")
 check("1080p row pairs the m4a track", by_id.get("137", {}).get("audio_id") == "140")
-check("1080p row adds both sizes", by_id.get("137", {}).get("size") == 54_000_000, by_id.get("137", {}).get("size"))
+check("1080p row adds both sizes", by_id.get("137", {}).get("size") == 54_000_000,
+      by_id.get("137", {}).get("size"))
 check("1080p label says merge", "دمج" in by_id["137"]["short"], by_id["137"]["short"])
 check("vp9 split video still hidden", "313" not in by_id)
 check("drm format hidden", "drm1" not in by_id)
@@ -58,9 +55,10 @@ rows = main.build_rows(no_aac, True)
 check("no aac audio means no split video", [r["id"] for r in rows] == ["18", "251"],
       [r["id"] for r in rows])
 
-h264_only = [{"format_id": "299", "ext": "mp4", "vcodec": "h264", "acodec": "none", "height": 1080,
-              "filesize": 10},
-             {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "aac", "abr": 128, "filesize": 5}]
+h264_only = [{"format_id": "299", "ext": "mp4", "vcodec": "h264", "acodec": "none",
+              "height": 1080, "filesize": 10},
+             {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "aac",
+              "abr": 128, "filesize": 5}]
 check("h264 alias accepted", main.build_rows(h264_only, True)[0]["kind"] == "merge")
 
 # ---- yt-dlp format selection and file naming ----
@@ -70,24 +68,22 @@ work = Path(tempfile.mkdtemp())
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(work))
 srv = socketserver.TCPServer(("127.0.0.1", 0), handler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-base = f"http://127.0.0.1:{srv.server_address[1]}"
+base = "http://127.0.0.1:%d" % srv.server_address[1]
 
 import yt_dlp  # noqa: E402
 
-app = main.DownloaderApp()
-app.set_progress = lambda value: None
-app.say = lambda text: None
-
+main.app_files_dir = lambda: work
 captured = {}
 real_download = yt_dlp.YoutubeDL.download
 
 
 def fake_download(self, urls):
     captured["format"] = self.params.get("format")
-    captured["outtmpl"] = self.params.get("outtmpl")
     fmt = next(self.format_selector({"formats": [
-        {"format_id": "137", "url": base + "/v.mp4", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "none"},
-        {"format_id": "140", "url": base + "/a.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2"},
+        {"format_id": "137", "url": base + "/v.mp4", "ext": "mp4",
+         "vcodec": "avc1.640028", "acodec": "none"},
+        {"format_id": "140", "url": base + "/a.m4a", "ext": "m4a",
+         "vcodec": "none", "acodec": "mp4a.40.2"},
     ]}))
     captured["picked"] = fmt["format_id"]
     tmpl = self.params["outtmpl"]
@@ -101,8 +97,7 @@ def fake_download(self, urls):
 
 yt_dlp.YoutubeDL.download = fake_download
 try:
-    folder = work / "video"
-    got = app._download_one(base + "/page", "137", folder, "فيديو", 0, 65)
+    got = main._download_one(base + "/page", "137", work / "video", "فيديو", 0, 65)
 finally:
     yt_dlp.YoutubeDL.download = real_download
 srv.shutdown()
