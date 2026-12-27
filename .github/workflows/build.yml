@@ -8,6 +8,8 @@ on:
         default: false
 permissions:
   contents: read
+env:
+  YTDLP_VERSION: '2026.12.12'
 jobs:
   unit:
     runs-on: ubuntu-24.04
@@ -25,11 +27,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libgl1 libgles2 libmtdev1
-          python -m pip install 'kivy==2.3.1' 'yt-dlp==2026.10.21'
-      - name: Run quality-list and download tests
+          python -m pip install 'kivy==2.3.1' "yt-dlp==$YTDLP_VERSION"
+      - name: Check the bundled yt-dlp is current
+        run: |
+          python - <<'PY'
+          import json, os, sys, urllib.request
+          from datetime import datetime, timezone
+          pinned = os.environ["YTDLP_VERSION"]
+          with urllib.request.urlopen("https://pypi.org/pypi/yt-dlp/json", timeout=30) as response:
+              data = json.load(response)
+          latest = data["info"]["version"]
+          files = data["releases"].get(latest, [])
+          uploaded = min((f["upload_time_iso_8601"] for f in files), default=None)
+          print(f"pinned {pinned}, latest on PyPI {latest}, released {uploaded}")
+          if latest == pinned:
+              print("pinned yt-dlp is the current release")
+              sys.exit(0)
+          if not uploaded:
+              print("cannot date the latest release; refusing to ship a guess")
+              sys.exit(1)
+          age = (datetime.now(timezone.utc) - datetime.fromisoformat(uploaded.replace("Z", "+00:00"))).days
+          print(f"latest release has been out {age} days")
+          if age > 3:
+              print(f"ERROR: bundled yt-dlp {pinned} is behind {latest} by {age} days")
+              sys.exit(1)
+          print("latest release is fresh; keeping the pinned version for this build")
+          PY
+      - name: Run quality-list, download and cookie tests
         run: |
           cd "$GITHUB_WORKSPACE"
           python tests/test_v2.py
+          python tests/test_cookies.py
 
   build:
     needs: unit
@@ -56,9 +84,9 @@ jobs:
         run: |
           deps="$RUNNER_TEMP/nazel-python"
           python -m pip install --target "$deps" --only-binary=:all: --no-deps --no-compile \
-            yt-dlp==2026.10.21 certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
+            "yt-dlp==$YTDLP_VERSION" certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
           cp -r "$deps"/{yt_dlp,certifi,arabic_reshaper,bidi,six.py} .
-          cp "$deps/yt_dlp-2026.10.21.dist-info/licenses/LICENSE" yt-dlp-license.txt
+          cp "$deps/yt_dlp-$YTDLP_VERSION.dist-info/licenses/LICENSE" yt-dlp-license.txt
           cp "$deps/certifi-2026.11.20.dist-info/licenses/LICENSE" certifi-license.txt
           cp "$deps/arabic_reshaper-3.0.0.dist-info/LICENSE" arabic-reshaper-license.txt
           cp "$deps/python_bidi-0.4.2.dist-info/COPYING" python-bidi-copying.txt
@@ -66,7 +94,7 @@ jobs:
           cp "$deps/six-1.17.0.dist-info/LICENSE" six-license.txt
           python -c 'import arabic_reshaper, bidi.algorithm, certifi, yt_dlp; from pathlib import Path; assert Path(certifi.where()).is_file()'
           sed -i 's/^requirements = .*/requirements = python3,kivy==2.3.1,android,pyjnius/; s/^source.include_exts = .*/source.include_exts = py,png,jpg,kv,atlas,json,txt,ttf,pem/' buildozer.spec
-      - name: Build debug APK
+      - name: Build release APK
         id: android_build
         run: |
           python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
@@ -79,7 +107,8 @@ jobs:
           sudo chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
           "$ANDROID_HOME/tools/bin/sdkmanager" --version
           sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.commit = 58d21141f17c889bf8585f5665921d72028f8831" buildozer.spec
-          buildozer android debug
+          buildozer android release
+          ls -l bin/
       - name: Slim, align and re-sign the APK
         run: |
           set -euo pipefail
@@ -115,6 +144,10 @@ jobs:
           test "$apk_bytes" -le 26214400
           unzip -Z1 "${apk[0]}" | grep -vq 'libSDL2_mixer.so\|libSDL2_image.so\|libsqlite3.so'
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "${apk[0]}" | sed -n "/^package:/p; /^sdkVersion:/p; /^targetSdkVersion:/p; /^native-code:/p"
+          if "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree "${apk[0]}" AndroidManifest.xml | grep -i debuggable | grep -qi '0xffffffff'; then
+            echo "ERROR: APK is debuggable"
+            exit 1
+          fi
           echo "APK: ${apk[0]} ($apk_bytes bytes)"
           sha256sum "${apk[0]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -240,7 +273,7 @@ jobs:
         run: |
           deps="$RUNNER_TEMP/nazel-python"
           python -m pip install --target "$deps" --only-binary=:all: --no-deps --no-compile \
-            yt-dlp==2026.10.21 certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
+            "yt-dlp==$YTDLP_VERSION" certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
           mkdir -p muxtest
           cp -r "$deps"/{yt_dlp,certifi,arabic_reshaper,bidi,six.py} muxtest/
       - name: Build test APK
