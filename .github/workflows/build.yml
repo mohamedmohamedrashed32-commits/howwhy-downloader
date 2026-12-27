@@ -51,7 +51,7 @@ jobs:
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext
+          sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext binutils
       - name: Stage pinned Python packages
         run: |
           deps="$RUNNER_TEMP/nazel-python"
@@ -96,6 +96,11 @@ jobs:
           mv /tmp/slim-signed.apk "$apk"
           echo "slim apk: $(stat -c %s "$apk") bytes"
           test "$(stat -c %s "$apk")" -le 26214400
+      - name: Check library dependencies
+        run: |
+          set -euo pipefail
+          apk=$(ls bin/*.apk | head -1)
+          python tools/check_elf_deps.py "$apk"
       - name: Verify APK
         run: |
           shopt -s nullglob
@@ -142,7 +147,7 @@ jobs:
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext ffmpeg libpulse0 libnss3 libx11-6 libxcomposite1 libxcursor1 libxi6 libxtst6 libgbm1
+          sudo apt-get install -y zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev gettext binutils ffmpeg libpulse0 libnss3 libx11-6 libxcomposite1 libxcursor1 libxi6 libxtst6 libgbm1
       - name: Build fixtures and the merge test app
         run: |
           set -euo pipefail
@@ -263,6 +268,10 @@ jobs:
             --ks-key-alias androiddebugkey --out /tmp/test-signed.apk /tmp/test-aligned.apk
           mv /tmp/test-signed.apk /tmp/muxtest.apk
           ls -l /tmp/muxtest.apk
+      - name: Check test APK library dependencies
+        run: |
+          set -euo pipefail
+          python tools/check_elf_deps.py /tmp/muxtest.apk
       - name: Free disk space for the emulator
         run: |
           set -euo pipefail
