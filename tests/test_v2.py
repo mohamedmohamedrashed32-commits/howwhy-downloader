@@ -61,6 +61,18 @@ h264_only = [{"format_id": "299", "ext": "mp4", "vcodec": "h264", "acodec": "non
               "abr": 128, "filesize": 5}]
 check("h264 alias accepted", main.build_rows(h264_only, True)[0]["kind"] == "merge")
 
+full = main.build_rows(YT, True)
+video_rows = [r for r in full if r["kind"] in ("video", "merge")]
+check("every video row carries audio",
+      all((r["kind"] == "merge" and r["audio_id"]) or r["kind"] == "video" for r in video_rows),
+      [(r["id"], r["kind"], r["audio_id"]) for r in video_rows])
+check("no video row is a silent stream",
+      all(("مع صوت" in r["short"]) or ("دمج" in r["short"]) for r in video_rows),
+      [r["short"] for r in video_rows])
+check("rows carry a size when the site gives one",
+      all(r["size"] > 0 for r in full if r["id"] in ("137", "18", "140", "251")),
+      [(r["id"], r["size"]) for r in full])
+
 # ---- yt-dlp format selection and file naming ----
 work = Path(tempfile.mkdtemp())
 (work / "v.mp4").write_bytes(os.urandom(700_000))
