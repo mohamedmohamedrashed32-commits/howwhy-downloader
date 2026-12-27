@@ -39,6 +39,9 @@ TOKEN = secrets.token_urlsafe(24)
 COOKIE = "howwhy"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web" if (APP_DIR / "web" / "index.html").is_file() else APP_DIR
+# The approved page is ui/index.html (two lists). The flat index.html is only a
+# fallback so a build that somehow misses the ui folder still shows something.
+PAGE_FILE = "ui/index.html" if (APP_DIR / "ui" / "index.html").is_file() else "index.html"
 IS_ANDROID = bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
 platform = "android" if IS_ANDROID else "linux"
 
@@ -55,6 +58,8 @@ def ar(text):
 STATE = {
     "busy": False,
     "status": "",
+    "status_bad": False,
+    "active": None,
     "progress": 0.0,
     "title": "",
     "url": "",
@@ -75,10 +80,19 @@ def bump():
         COND.notify_all()
 
 
+def public_row(row):
+    """One row exactly as the page reads it."""
+    return {"id": row["id"], "label": row["label"], "meta": row.get("meta", ""),
+            "state": row.get("state", "idle"), "percent": row.get("percent", 0)}
+
+
 def snapshot():
     with COND:
         data = dict(STATE)
         data["version"] = VERSION
+        rows = [dict(row) for row in STATE["rows"]]
+    data["video"] = [public_row(row) for row in rows if row["kind"] in ("video", "merge")]
+    data["audio"] = [public_row(row) for row in rows if row["kind"] == "audio"]
     return data
 
 
@@ -88,12 +102,25 @@ def set_state(**changes):
     bump()
 
 
-def say(text):
-    set_state(status=text)
+def say(text, bad=False):
+    set_state(status=text, status_bad=bool(bad))
 
 
 def set_progress(value):
     set_state(progress=float(value))
+
+
+def set_row(row_id, **changes):
+    """Update one row in place so the page paints its own state and percent."""
+    with COND:
+        for row in STATE["rows"]:
+            if str(row["id"]) == str(row_id):
+                row.update(changes)
+                break
+        else:
+            return False
+    bump()
+    return True
 
 
 # ---------- logging ----------
@@ -370,9 +397,23 @@ MEDIA_MIME = {
 
 
 def build_rows(formats, allow_merge):
-    """List the qualities we can actually finish on this device."""
-    rows = []
-    audio = compatible_merge_audio(formats) if allow_merge else None
+    """Two lists for the page: video that plays with sound, and audio on its own.
+
+    A video row ends up as MP4 with sound: either a progressive MP4 that already
+    carries its audio, or a video-only MP4 merged with the best M4A track. An
+    audio row is one of those M4A tracks. A site that offers no MP4 at all falls
+    back to the containers it does offer, so the page is never empty for a source
+    that has media.
+    """
+    merge_audio = compatible_merge_audio(formats) if allow_merge else None
+    video, audio, spare_video, spare_audio = [], [], [], []
+
+    def row(fmt, kind, title, meta, size, audio_id=None):
+        return {"id": fmt["format_id"], "label": title, "short": title,
+                "meta": "%s  ·  %s" % (meta, ar(human_size(size))),
+                "size": size or 0, "kind": kind, "audio_id": audio_id,
+                "state": "idle", "percent": 0}
+
     for fmt in formats:
         size = fmt.get("filesize") or fmt.get("filesize_approx")
         ext = (fmt.get("ext") or "").lower()
@@ -382,45 +423,57 @@ def build_rows(formats, allow_merge):
             continue
         if not fmt.get("format_id") or fmt.get("has_drm"):
             continue
+        height = fmt.get("height")
         audio_ext = ext in {"m4a", "mp3", "opus", "aac", "wav", "flac", "ogg", "oga"}
         if vcodec is None and acodec is None and ext in {
                 "mp4", "webm", "mkv", "mov", "m4a", "mp3", "opus", "ogg", "oga",
                 "aac", "wav", "flac"}:
             # A direct media link has no streams to choose between, but it is a
             # real file: offer it as a single row instead of hiding it.
-            kind = "audio" if audio_ext else "video"
-            short = ar("صوت") if audio_ext else ar("فيديو")
-            label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
-            rows.append({"id": fmt["format_id"], "label": label, "short": short,
-                         "size": size or 0, "kind": kind, "audio_id": None})
+            if ext == "m4a":
+                audio.append(row(fmt, "audio", ar("صوت"), "M4A", size))
+            elif audio_ext:
+                spare_audio.append(row(fmt, "audio", ar("صوت"), ext.upper(), size))
+            elif ext == "mp4":
+                video.append(row(fmt, "video", ar("فيديو"), "MP4", size))
+            else:
+                spare_video.append(row(fmt, "video", ar("فيديو"), ext.upper(), size))
             continue
         if vcodec == "none" or (vcodec is None and audio_ext):
-            kind = "audio"
-            short = ar("صوت")
+            title = ar("صوت")
             if fmt.get("abr"):
-                short = f"{fmt['abr']} kbps  {short}"
-        else:
-            kind = "video"
-            if acodec == "none":
-                # Video without sound is only offered when we can merge a track into it.
-                if (not audio or ext != "mp4" or not vcodec
-                        or not vcodec.lower().startswith(("avc1", "avc3", "h264"))):
-                    continue
-                kind = "merge"
-                if size:
-                    size += (audio.get("filesize") or audio.get("filesize_approx") or 0)
-                short = ar("مع دمج الصوت")
-            elif not acodec:
-                continue
+                title = "%s kbps  %s" % (fmt["abr"], title)
+            if ext == "m4a":
+                audio.append(row(fmt, "audio", title, "M4A", size))
             else:
-                short = ar("مع صوت")
-            if fmt.get("height"):
-                short = f"{fmt['height']}p  {short}"
-        label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
-        rows.append({"id": fmt["format_id"], "label": label, "short": short, "size": size or 0,
-                     "kind": kind, "audio_id": audio["format_id"] if kind == "merge" else None})
-    rows.sort(key=lambda r: (r["kind"] == "audio", -r["size"]))
-    return rows
+                spare_audio.append(row(fmt, "audio", title, ext.upper(), size))
+            continue
+        if acodec == "none":
+            # Video without sound is only offered when it can be merged into an
+            # MP4 with an M4A track.
+            if (ext != "mp4" or not merge_audio or not vcodec
+                    or not vcodec.lower().startswith(("avc1", "avc3", "h264"))):
+                continue
+            total = (size or 0) + (merge_audio.get("filesize")
+                                   or merge_audio.get("filesize_approx") or 0)
+            video.append(row(fmt, "merge", ("%dp" % height) if height else ar("فيديو"),
+                             "MP4 مدموج مع الصوت", total, merge_audio["format_id"]))
+            continue
+        if not acodec:
+            continue
+        title = ("%dp" % height) if height else ar("فيديو")
+        if ext == "mp4":
+            video.append(row(fmt, "video", title, "MP4", size))
+        else:
+            spare_video.append(row(fmt, "video", title, ext.upper(), size))
+
+    if not video:
+        video = spare_video
+    if not audio:
+        audio = spare_audio
+    video.sort(key=lambda item: -(item["size"] or 0))
+    audio.sort(key=lambda item: -(item["size"] or 0))
+    return video + audio
 
 
 def count_cookie_lines(text):
@@ -561,7 +614,7 @@ def start_scan(url):
     if STATE["busy"]:
         return False
     if not url.startswith(("http://", "https://")):
-        say(ar("رابط غير صحيح"))
+        say(ar("رابط غير صحيح"), bad=True)
         return False
     set_state(busy=True, status=ar("بيفحص الجودات..."), progress=0.0,
               rows=[], selected=-1, scanned_url="", title="", url=url)
@@ -578,9 +631,9 @@ def _scan(url):
     except Exception as error:
         set_state(busy=False)
         if any(site in url.lower() for site in ("instagram.com", "facebook.com", "fb.watch")):
-            say(ar("الموقع ده غالبا محتاج كوكيز. افتح كوكيز والصق الملف وجرب تاني"))
+            say(ar("الموقع ده غالبا محتاج كوكيز. افتح كوكيز والصق الملف وجرب تاني"), bad=True)
         else:
-            say(ar("فشل الفحص: ") + str(error)[:70])
+            say(ar("فشل الفحص: ") + str(error)[:70], bad=True)
         return
     rows = build_rows(info.get("formats") or [], merge_available())
     title = str(info.get("title") or "")[:60]
@@ -601,37 +654,50 @@ def select_row(index):
     return False
 
 
-def start_download(index):
+def find_row(value):
+    """The page posts a row id; an index still works for older callers."""
+    rows = STATE["rows"]
+    for index, row in enumerate(rows):
+        if str(row["id"]) == str(value):
+            return index
+    try:
+        index = int(value)
+    except (TypeError, ValueError):
+        return -1
+    return index if 0 <= index < len(rows) else -1
+
+
+def start_download(value):
     if STATE["busy"]:
         return False
     rows = STATE["rows"]
     if not rows:
         say(ar("اعمل فحص الاول"))
         return False
-    try:
-        index = int(index)
-    except (TypeError, ValueError):
-        index = STATE["selected"]
-    if index < 0 or index >= len(rows):
+    index = find_row(value)
+    if index < 0:
         say(ar("اختار جودة الاول"))
         return False
     url = STATE["url"]
     if STATE["scanned_url"] != url:
         say(ar("افحص الرابط الجديد الاول"))
         return False
-    set_state(busy=True, selected=index, progress=0.0, status=ar("بيتحمل..."))
-    threading.Thread(target=_download, args=(url, rows[index]), daemon=True).start()
+    chosen = rows[index]
+    set_state(busy=True, selected=index, progress=0.0, status=ar("بيتحمل..."),
+              active=chosen["id"])
+    set_row(chosen["id"], state="active", percent=0)
+    threading.Thread(target=_download, args=(url, chosen), daemon=True).start()
     return True
 
 
-def _download_one(url, format_id, folder, suffix, lo, hi):
+def _download_one(url, format_id, folder, suffix, lo, hi, row_id=None):
     import yt_dlp
 
     folder.mkdir()
     opts = ydl_options(
         outtmpl=str(folder / ("%(title).70s [%(id)s] (" + suffix + ").%(ext)s")),
         format=lambda ctx: (fmt for fmt in ctx.get("formats", []) if fmt.get("format_id") == format_id),
-        progress_hooks=[lambda data: _hook(data, lo, hi)],
+        progress_hooks=[lambda data: _hook(data, lo, hi, row_id)],
     )
     with yt_dlp.YoutubeDL(opts) as ydl:
         result = ydl.download([url])
@@ -643,37 +709,45 @@ def _download_one(url, format_id, folder, suffix, lo, hi):
 
 
 def _download(url, chosen):
+    row_id = chosen["id"]
     try:
         with tempfile.TemporaryDirectory(dir=stage_dir()) as staging:
             root = Path(staging)
             if chosen["kind"] == "merge":
-                video = _download_one(url, chosen["id"], root / "video", "فيديو", 0, 65)
-                audio = _download_one(url, chosen["audio_id"], root / "audio", "صوت", 65, 85)
+                video = _download_one(url, chosen["id"], root / "video", "فيديو", 0, 65, row_id)
+                audio = _download_one(url, chosen["audio_id"], root / "audio", "صوت", 65, 85, row_id)
                 say(ar("بيدمج الفيديو والصوت..."))
                 output = root / (video.stem.replace(" (فيديو)", "") + ".mp4")
                 merge_media(video, audio, output)
             else:
                 suffix = "صوت" if chosen["kind"] == "audio" else "فيديو"
-                output = _download_one(url, chosen["id"], root / "media", suffix, 0, 92)
+                output = _download_one(url, chosen["id"], root / "media", suffix, 0, 92, row_id)
             set_progress(95)
             target = publish_download(output)
         set_progress(100)
+        set_row(row_id, state="done", percent=100)
         say(ar("تم التحميل في: ") + str(target))
     except Exception as error:
         set_progress(0)
-        say(ar("فشل التحميل: ") + str(error)[:70])
+        set_row(row_id, state="failed", percent=0)
+        say(ar("فشل التحميل: ") + str(error)[:70], bad=True)
     finally:
-        set_state(busy=False)
+        set_state(busy=False, active=None)
 
 
-def _hook(data, lo, hi):
+def _hook(data, lo, hi, row_id=None):
     if data.get("status") == "downloading":
         total = data.get("total_bytes") or data.get("total_bytes_estimate")
         done = data.get("downloaded_bytes", 0)
         if total:
-            set_progress(lo + min(1.0, done / total) * (hi - lo))
+            value = lo + min(1.0, done / total) * (hi - lo)
+            set_progress(value)
+            if row_id is not None:
+                set_row(row_id, percent=round(value))
     elif data.get("status") == "finished":
         set_progress(hi)
+        if row_id is not None:
+            set_row(row_id, percent=round(hi))
 
 
 # ---------- HTTP layer ----------
@@ -754,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "forbidden", "text/plain; charset=utf-8")
         if path in ("/", "/index.html"):
             try:
-                page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+                page = (WEB_DIR / PAGE_FILE).read_text(encoding="utf-8")
                 page = page.replace("__TOKEN__", TOKEN)
             except OSError as error:
                 return self._send(500, "index.html missing: %s" % error, "text/plain; charset=utf-8")
@@ -802,7 +876,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/select":
             return self._json({"selected": select_row(payload.get("index", -1))})
         if path == "/api/download":
-            return self._json({"accepted": start_download(payload.get("index", -1))})
+            return self._json({"accepted": start_download(
+                payload.get("id", payload.get("index", -1)))})
         if path == "/api/cookies":
             return self._json({"saved": save_cookies(payload.get("text") or "")})
         if path == "/api/cookies/clear":
