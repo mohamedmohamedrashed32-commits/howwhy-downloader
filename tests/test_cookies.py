@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -60,14 +61,29 @@ base = "http://127.0.0.1:%d" % server.server_address[1]
 
 def post(path, payload):
     request = urllib.request.Request(base + path, data=json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "X-HowWhy-Token": main.TOKEN})
     with urllib.request.urlopen(request, timeout=10) as response:
         return json.loads(response.read().decode())
 
 
-with urllib.request.urlopen(base + "/", timeout=10) as response:
+def get(path, token=True):
+    headers = {"X-HowWhy-Token": main.TOKEN} if token else {}
+    request = urllib.request.Request(base + path, headers=headers)
+    return urllib.request.urlopen(request, timeout=10)
+
+
+with get("/") as response:
     page = response.read().decode()
+
 check("page is served", "فحص الجودات" in page and "Cairo-Regular.ttf" in page)
+try:
+    get("/", token=False)
+    refused = False
+except urllib.error.HTTPError as error:
+    refused = error.code == 403
+check("a request without the token is refused", refused)
+check("the token is injected into the page", main.TOKEN in page)
 check("page carries the bridge", "/api/wait" in page and "/api/js-error" in page)
 
 check("cookies endpoint saves", post("/api/cookies", {"text": VALID}).get("saved") is True)
@@ -78,7 +94,7 @@ check("bad url refused", post("/api/scan", {"url": "nope"}).get("accepted") is F
 check("select with no rows refused", post("/api/select", {"index": 0}).get("selected") is False)
 check("download with no rows refused", post("/api/download", {"index": 0}).get("accepted") is False)
 
-state = json.loads(urllib.request.urlopen(base + "/api/wait?since=0&timeout=1", timeout=10).read())
+state = json.loads(get("/api/wait?since=0&timeout=1").read())
 check("state has the fields the page renders",
       {"busy", "status", "progress", "rows", "selected", "cookie_status"} <= set(state), sorted(state))
 check("state carries a version", isinstance(state.get("version"), int), state.get("version"))
