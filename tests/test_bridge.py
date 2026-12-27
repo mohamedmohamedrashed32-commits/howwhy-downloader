@@ -44,6 +44,7 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), main.Handler)
 server.daemon_threads = True
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = "http://127.0.0.1:%d/" % server.server_address[1]
+page_url = base + "?t=" + main.TOKEN
 
 try:
     with sync_playwright() as p:
@@ -51,7 +52,7 @@ try:
         page = browser.new_page(viewport={"width": 400, "height": 900})
         errors = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
-        page.goto(base)
+        page.goto(page_url)
         page.wait_for_function("document.querySelectorAll('.format').length === 2", timeout=20000)
         check("page loaded and the pushed rows rendered", True)
         check("python to javascript push", "تجربة" in page.inner_text("#status"),
