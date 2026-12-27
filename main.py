@@ -24,6 +24,7 @@ from pathlib import Path
 
 PORT = int(os.environ.get("HOWWHY_PORT", "5000"))
 APP_DIR = Path(__file__).resolve().parent
+WEB_DIR = APP_DIR / "web" if (APP_DIR / "web" / "index.html").is_file() else APP_DIR
 IS_ANDROID = bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
 platform = "android" if IS_ANDROID else "linux"
 
@@ -130,6 +131,11 @@ def human_size(num):
 
 
 def app_files_dir():
+    """Where the app keeps cookies and staging files.
+
+    On Android that is the app's private files directory. Anywhere else (Termux,
+    a desktop run) it is ~/.howwhy-downloader, so nothing lands loose in $HOME.
+    """
     if platform == "android":
         try:
             from android.storage import app_storage_path
@@ -137,7 +143,8 @@ def app_files_dir():
             return Path(app_storage_path())
         except Exception:
             pass
-    return Path.home()
+    override = os.environ.get("HOWWHY_HOME")
+    return Path(override) if override else Path.home() / ".howwhy-downloader"
 
 
 def stage_dir():
@@ -316,6 +323,17 @@ def build_rows(formats, allow_merge):
         if not fmt.get("format_id") or fmt.get("has_drm"):
             continue
         audio_ext = ext in {"m4a", "mp3", "opus", "aac", "wav", "flac", "ogg", "oga"}
+        if vcodec is None and acodec is None and ext in {
+                "mp4", "webm", "mkv", "mov", "m4a", "mp3", "opus", "ogg", "oga",
+                "aac", "wav", "flac"}:
+            # A direct media link has no streams to choose between, but it is a
+            # real file: offer it as a single row instead of hiding it.
+            kind = "audio" if audio_ext else "video"
+            short = ar("صوت") if audio_ext else ar("فيديو")
+            label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
+            rows.append({"id": fmt["format_id"], "label": label, "short": short,
+                         "size": size or 0, "kind": kind, "audio_id": None})
+            continue
         if vcodec == "none" or (vcodec is None and audio_ext):
             kind = "audio"
             short = ar("صوت")
@@ -356,10 +374,22 @@ def count_cookie_lines(text):
 
 
 
+def download_target():
+    """The folder a finished download goes to when there is no MediaStore.
+
+    Termux gives ~/storage/downloads once the user has run termux-setup-storage;
+    otherwise fall back to ~/Downloads. The app's own subfolder is created inside.
+    """
+    shared = Path.home() / "storage" / "downloads"
+    base = shared if shared.is_dir() else Path.home() / "Downloads"
+    folder = base / "HowWhyDownloader"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 def publish_download(source):
     if platform != "android":
-        folder = Path.home() / "Downloads" / "HowWhyDownloader"
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = download_target()
         candidate = folder / source.name
         n = 2
         while candidate.exists():
@@ -617,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             try:
-                page = (APP_DIR / "index.html").read_text(encoding="utf-8")
+                page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
             except OSError as error:
                 return self._send(500, "index.html missing: %s" % error, "text/plain; charset=utf-8")
             return self._send(200, page, "text/html; charset=utf-8")
@@ -626,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
             if name not in STATIC:
                 return self._send(404, "not found", "text/plain; charset=utf-8")
             try:
-                data = (APP_DIR / name).read_bytes()
+                data = (WEB_DIR / name).read_bytes()
             except OSError:
                 return self._send(404, "not found", "text/plain; charset=utf-8")
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
