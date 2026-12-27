@@ -56,7 +56,13 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE"
           python tests/test_v2.py
-          xvfb-run -a python tests/test_cookies.py
+          python tests/test_cookies.py
+      - name: Bridge test in a real browser
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          cd "$GITHUB_WORKSPACE"
+          python tests/test_bridge.py
 
   build:
     needs: unit
@@ -110,7 +116,13 @@ jobs:
           grep -c 'networkSecurityConfig="@xml/network_security_config"' "$template"
           ! grep -q 'usesCleartextTraffic' "$template"
           sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.source_dir = $p4a_dir" buildozer.spec
-          buildozer android debug
+          if ! buildozer android debug > /tmp/buildozer.log 2>&1; then
+            echo "---- buildozer failed, last lines ----"
+            grep -nE 'ERROR|Error|error:|Traceback|Exception|FAILED' /tmp/buildozer.log | tail -40 || true
+            tail -100 /tmp/buildozer.log
+            exit 1
+          fi
+          tail -20 /tmp/buildozer.log
           ls -l bin/
       - name: Check the manifest and contents the build produced
         run: |
@@ -121,6 +133,20 @@ jobs:
           "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" > /tmp/manifest-tree.txt
           grep -nE 'networkSecurityConfig|usesCleartextTraffic|versionName|compileSdkVersion' /tmp/manifest-tree.txt | head -20
           grep -q 'networkSecurityConfig' /tmp/manifest-tree.txt
+          "$aapt2" dump badging "$apk" > /tmp/badging.txt
+          grep -E "versionCode|versionName" /tmp/badging.txt | head -3
+          python - <<'PY'
+          import re
+          text = open("/tmp/badging.txt").read()
+          code = int(re.search(r"versionCode='(\d+)'", text).group(1))
+          name = re.search(r"versionName='([^']+)'", text).group(1)
+          print("versionCode", code, "versionName", name)
+          assert code > 1030103, "versionCode must be above the Kivy build's 1030103"
+          assert name == "2.0", "versionName should be 2.0"
+          PY
+          blacklist="$p4a_dir/pythonforandroid/bootstraps/webview/build/blacklist.txt"
+          ! grep -qE '^wsgiref' "$blacklist" || echo "note: wsgiref is blacklisted, which is why the server is http.server"
+          ! grep -qE '^(http|socketserver)' "$blacklist"
           if grep -q 'usesCleartextTraffic' /tmp/manifest-tree.txt; then
             echo "ERROR: blanket cleartext traffic is still set in the manifest"
             exit 1
@@ -135,7 +161,13 @@ jobs:
               bad = [n for n in libs if "SDL" in n or "kivy" in n]
               assert not bad, "SDL or Kivy libraries are still in the APK: %r" % (bad,)
               assert any("network_security_config" in n for n in names), "network security config missing from the APK"
-              assert any(n.endswith("index.html") for n in names), "index.html missing from the APK"
+              assert any(n.endswith("libsqlite3.so") for n in names), "libsqlite3.so is missing: yt-dlp needs sqlite3"
+              import io, tarfile
+              with tarfile.open(fileobj=io.BytesIO(archive.read("assets/private.tar"))) as tar:
+                  packed = tar.getnames()
+              print("private.tar sample:", packed[:10])
+              for needed in ("main.py", "index.html"):
+                  assert any(n.lstrip("./") == needed for n in packed), needed + " missing from private.tar"
           print("APK CHECKS PASS")
           PY
       - name: Slim, align and re-sign the APK
