@@ -13,16 +13,29 @@ import json
 import logging
 import mimetypes
 import os
+import secrets
 import shutil
+import socket
 import sys
 import tempfile
 import threading
 import time
 import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = int(os.environ.get("HOWWHY_PORT", "5000"))
+# p4a's webview bootstrap blacklists wsgiref, so the local server is http.server
+# on top of socketserver. Both are imported by name here: if either is missing
+# from the build, this module fails at import instead of on the phone.
+import http.server  # noqa: F401
+import socketserver  # noqa: F401
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# The WebView loader's port is baked in at build time (p4a.port), so this must
+# match it. An uncommon port plus a token keeps other apps on the phone out of
+# the loopback server without breaking the loader's own navigation.
+PORT = int(os.environ.get("HOWWHY_PORT", "5391"))
+TOKEN = secrets.token_urlsafe(24)
+COOKIE = "howwhy"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web" if (APP_DIR / "web" / "index.html").is_file() else APP_DIR
 IS_ANDROID = bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
@@ -80,6 +93,29 @@ def say(text):
 
 def set_progress(value):
     set_state(progress=float(value))
+
+
+# ---------- logging ----------
+def log_line(text):
+    """A startup or bind failure must be visible, not silent."""
+    try:
+        sys.stderr.write(text.rstrip() + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+    try:
+        from jnius import autoclass
+
+        autoclass("android.util.Log").e("HowWhyDownloader", text)
+    except Exception:
+        pass
+    try:
+        folder = app_files_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "startup.txt").open("a", encoding="utf-8") as handle:
+            handle.write(text.rstrip() + "\n")
+    except Exception:
+        pass
 
 
 # ---------- crash reporting ----------
@@ -618,6 +654,20 @@ def _hook(data, lo, hi):
 # ---------- HTTP layer ----------
 STATIC = {"Cairo-Regular.ttf", "Cairo-Bold.ttf", "index.html"}
 
+SPLASH = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How &amp; Why Downloader</title>
+<style>html,body{margin:0;height:100%;background:#07080b;color:#f2f2f4;
+font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center}
+p{opacity:.65;font-size:15px}</style></head>
+<body><p id="m">بيبدأ…</p>
+<script>
+setTimeout(function () {
+  var el = document.getElementById('m');
+  if (el) { el.textContent = 'التطبيق مش قادر يفتح الصفحة. اقفله وافتحه تاني.'; }
+}, 8000);
+</script></body></html>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "HowWhyDownloader/2.0"
@@ -632,6 +682,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _host_ok(self):
+        """Reject DNS-rebinding style requests that arrive under another name."""
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_address[1]
+        return host in ("127.0.0.1:%d" % port, "localhost:%d" % port, "[::1]:%d" % port)
+
+    def _authorised(self):
+        """Loopback is shared with every other app on the phone, so prove the caller."""
+        if not self._host_ok():
+            return False
+        if self.headers.get("X-HowWhy-Token") == TOKEN:
+            return True
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if ("t=" + TOKEN) in query.split("&"):
+            return True
+        cookies = self.headers.get("Cookie") or ""
+        return (COOKIE + "=" + TOKEN) in [part.strip() for part in cookies.split(";")]
+
     def _json(self, payload, code=200):
         self._send(code, json.dumps(payload), "application/json")
 
@@ -645,9 +713,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/boot":
+            if not self._host_ok() or ("t=" + TOKEN) not in (
+                    self.path.split("?", 1)[1] if "?" in self.path else "").split("&"):
+                return self._send(403, "forbidden", "text/plain; charset=utf-8")
+            self.send_response(302)
+            self.send_header("Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (COOKIE, TOKEN))
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        if path in ("/", "/index.html") and not self._authorised():
+            return self._send(200, SPLASH, "text/html; charset=utf-8")
+        if not self._authorised():
+            return self._send(403, "forbidden", "text/plain; charset=utf-8")
         if path in ("/", "/index.html"):
             try:
                 page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+                page = page.replace("__TOKEN__", TOKEN)
             except OSError as error:
                 return self._send(500, "index.html missing: %s" % error, "text/plain; charset=utf-8")
             return self._send(200, page, "text/html; charset=utf-8")
@@ -685,6 +768,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
+        if not self._authorised():
+            return self._send(403, "forbidden", "text/plain; charset=utf-8")
         path = self.path.split("?", 1)[0]
         payload = self._body()
         if path == "/api/scan":
@@ -717,15 +802,82 @@ def preload():
         report_crash("yt-dlp failed to import: %r\n" % (error,))
 
 
+class OpenHandler(Handler):
+    """Only used on the fallback port, when the WebView handoff itself failed."""
+
+    def _authorised(self):
+        return True
+
+
+def start_servers():
+    """Bind one random port on IPv4 and IPv6 loopback; return (port, servers).
+
+    The loader pings "localhost" but loads "127.0.0.1", so both families have to
+    answer or the app can sit on the loading screen forever.
+    """
+    v4 = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    port = v4.server_address[1]
+    servers = [v4]
+    try:
+        class V6Server(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        servers.append(V6Server(("::1", port), Handler))
+    except OSError as error:
+        log_line("IPv6 loopback not bound: %r" % (error,))
+    for server in servers:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    return port, servers
+
+
+def show_in_webview(url):
+    """Hand the URL to the activity and send external links to the browser."""
+    try:
+        from jnius import autoclass
+
+        activity = autoclass("org.kivy.android.PythonActivity")
+        try:
+            activity.mOpenExternalLinksInBrowser = True
+        except Exception as error:
+            log_line("could not route external links to the browser: %r" % (error,))
+        activity.loadUrl(url)
+        return True
+    except Exception as error:
+        log_line("could not open the page in the WebView: %r" % (error,))
+        return False
+
+
 def main():
     sys.excepthook = excepthook
-    refresh_cookie_status()
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    sys.stderr.write("howwhy serving on 127.0.0.1:%d\n" % PORT)
-    sys.stderr.flush()
+    try:
+        refresh_cookie_status()
+        port, _servers = start_servers()
+    except Exception:
+        detail = "could not start the local server:\n" + traceback.format_exc()
+        log_line(detail)
+        write_crash(detail)
+        sys.exit(1)
+    url = "http://127.0.0.1:%d/boot?t=%s" % (port, TOKEN)
+    log_line("howwhy serving on %s" % url)
+    try:
+        folder = app_files_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "url.txt").write_text(url + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    print(url, flush=True)
     threading.Thread(target=preload, daemon=True).start()
+    if IS_ANDROID and not show_in_webview(url):
+        # Do not leave the phone on the spinner: serve the loader's own port so
+        # the bootstrap can still reach the page, and say so in the log.
+        try:
+            fallback = ThreadingHTTPServer(("127.0.0.1", LOADER_PORT), OpenHandler)
+            fallback.daemon_threads = True
+            threading.Thread(target=fallback.serve_forever, daemon=True).start()
+            log_line("WebView handoff failed; serving without a token on port %d" % LOADER_PORT)
+        except OSError as error:
+            log_line("fallback port %d also failed: %r" % (LOADER_PORT, error))
     while True:
         time.sleep(3600)
 
