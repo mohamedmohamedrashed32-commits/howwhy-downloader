@@ -8,9 +8,10 @@ Four changes, all deliberate and recorded in the design:
   2. Back backgrounds the app: OnBackInvokedCallback on API 33+, onKeyDown below.
   3. History is cleared once the real page has loaded, so the boot URL with its
      token is not left in the back stack.
-  4. The manifest template stops forcing usesCleartextTraffic="true". The app
-     ships a network security config that permits cleartext for 127.0.0.1 only,
-     and a blanket attribute would let the WebView load any http origin.
+  4. The manifest template stops forcing usesCleartextTraffic="true" and points
+     at the app's network security config instead, which permits cleartext for
+     127.0.0.1 and localhost only. A blanket attribute would let the WebView
+     load any http origin.
 """
 import pathlib
 import sys
@@ -92,11 +93,14 @@ def main(argv):
     text = manifest.read_text()
     if 'android:usesCleartextTraffic="true"' not in text:
         raise SystemExit("patch anchor missing: manifest cleartext attribute")
-    text = text.replace('                 android:usesCleartextTraffic="true"\n', "", 1)
+    text = text.replace('android:usesCleartextTraffic="true"',
+                        'android:networkSecurityConfig="@xml/network_security_config"', 1)
     manifest.write_text(text)
     if "usesCleartextTraffic" in text:
         raise SystemExit("manifest still carries usesCleartextTraffic after patching")
-    print("patched manifest: no blanket cleartext traffic")
+    if 'android:networkSecurityConfig="@xml/network_security_config"' not in text:
+        raise SystemExit("manifest does not point at the network security config")
+    print("patched manifest: loopback-only cleartext through the security config")
 
     text = activity.read_text()
     for marker in ("OnBackInvokedCallback", "moveTaskToBack(true)", "clearHistory()"):

@@ -132,16 +132,16 @@ jobs:
           "$ANDROID_HOME/tools/bin/sdkmanager" --version
           # p4a is cloned where buildozer expects it, at the pinned commit, so the
           # webview manifest template can be patched before the build reads it.
-          p4a_dir="$HOME/.buildozer/android/platform/python-for-android"
+          # buildozer resets its own p4a checkout, so the patched tree is kept
+          # outside it and handed to buildozer with p4a.source_dir.
+          p4a_dir="$HOME/p4a-patched"
           rm -rf "$p4a_dir"
           git clone --quiet -b master https://github.com/kivy/python-for-android.git "$p4a_dir"
-          git -C "$p4a_dir" reset --hard --quiet 58d21141f17c889bf8585f5665921d72028f8831
-          echo "p4a at $(git -C "$p4a_dir" rev-parse --short HEAD) on $(git -C "$p4a_dir" rev-parse --abbrev-ref HEAD)"
-          template="$p4a_dir/pythonforandroid/bootstraps/webview/build/templates/AndroidManifest.tmpl.xml"
-          sed -i 's|android:usesCleartextTraffic="true"|android:networkSecurityConfig="@xml/network_security_config"|' "$template"
-          grep -c 'networkSecurityConfig="@xml/network_security_config"' "$template"
-          if grep -q 'usesCleartextTraffic' "$template"; then echo "ERROR: cleartext patch did not apply"; exit 1; fi
-          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
+          git -C "$p4a_dir" reset --hard --quiet "$P4A_COMMIT"
+          echo "p4a at $(git -C "$p4a_dir" rev-parse --short HEAD)"
+          python tools/patch_p4a.py "$p4a_dir"
+          sed -i "/^\[app\]/a p4a.source_dir = $p4a_dir\nandroid.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
+          grep -n "p4a.source_dir" buildozer.spec
           if ! buildozer android debug > /tmp/buildozer.log 2>&1; then
             {
               echo "### buildozer failed"
@@ -202,6 +202,8 @@ jobs:
               bad = [n for n in libs if "SDL" in n or "kivy" in n]
               assert not bad, "SDL or Kivy libraries are still in the APK: %r" % (bad,)
               assert any("network_security_config" in n for n in names), "network security config missing from the APK"
+              assert b"OnBackInvokedCallback" in dex, "the back-key patch is not in the dex"
+              assert b"pingHost" not in dex, "the unpatched WebViewLoader is in the dex"
               dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
               assert b"127.0.0.1" in dex, "the app never builds a loopback url"
               assert b"/boot" in dex, "the boot route is missing from the app"

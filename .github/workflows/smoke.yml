@@ -31,7 +31,9 @@ jobs:
       - name: Patch p4a where buildozer will look for it
         run: |
           set -euo pipefail
-          p4a_dir="$HOME/.buildozer/android/platform/python-for-android"
+          # buildozer resets its own p4a checkout, so the patched tree is kept
+          # outside it and handed to buildozer with p4a.source_dir.
+          p4a_dir="$HOME/p4a-patched"
           rm -rf "$p4a_dir"
           git clone --quiet -b master https://github.com/kivy/python-for-android.git "$p4a_dir"
           git -C "$p4a_dir" reset --hard --quiet "$P4A_COMMIT"
@@ -52,7 +54,7 @@ jobs:
           sudo install -d "$ANDROID_HOME/tools/bin"
           printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$sdkmanager" | sudo tee "$ANDROID_HOME/tools/bin/sdkmanager" >/dev/null
           sudo chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
-          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
+          sed -i "/^\[app\]/a p4a.source_dir = $p4a_dir\nandroid.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
           if ! buildozer android debug > /tmp/smoke.log 2>&1; then
             {
               echo "### smoke build failed"
@@ -82,6 +84,14 @@ jobs:
           "$aapt2" dump badging /tmp/nazelsmoke.apk | grep -E "package:|versionCode|sdkVersion" | head -4
           ls -l /tmp/nazelsmoke.apk
           echo "smoke apk: $(stat -c %s /tmp/nazelsmoke.apk) bytes"
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("/tmp/nazelsmoke.apk") as archive:
+              dex = b"".join(archive.read(n) for n in archive.namelist() if n.endswith(".dex"))
+          assert b"OnBackInvokedCallback" in dex, "the back-key patch is not in the dex"
+          assert b"pingHost" not in dex, "the unpatched WebViewLoader is in the dex"
+          print("patch markers present in the dex")
+          PY
       - name: Upload the smoke APK
         uses: actions/upload-artifact@v4
         with:
