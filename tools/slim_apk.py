@@ -12,10 +12,11 @@ from pathlib import Path
 
 # Only libraries nothing else links against may go. libpython3.14.so and
 # libpythonbin.so both have DT_NEEDED on libsqlite3.so, so removing it breaks
-# loading libpython itself. SDL2_image and SDL2_mixer are loaded dynamically by
-# SDL and are only reached for images and audio playback, which this app never
-# does; tools/check_elf_deps.py proves nothing depends on them.
-DROPPED_LIBS = ("libSDL2_image.so", "libSDL2_mixer.so")
+# loading libpython itself. SDL2_mixer is only reached for audio playback, which
+# this app never does. SDL2_image stays: Kivy's window and image providers touch
+# it during startup. tools/check_elf_deps.py proves every remaining library's
+# DT_NEEDED is satisfied.
+DROPPED_LIBS = ("libSDL2_mixer.so",)
 # Any signature left by an earlier signing pass would be stale after the rewrite.
 STALE_SIGNATURE = re.compile(r"^META-INF/(?:MANIFEST\.MF|.*\.(?:SF|RSA|DSA|EC))$")
 LIMIT = 26_214_400
