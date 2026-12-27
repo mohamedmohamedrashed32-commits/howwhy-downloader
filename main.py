@@ -511,25 +511,44 @@ def count_cookie_lines(text):
 
 
 def write_crash(text):
-    """Save a traceback where the user can find it, next to the downloads."""
+    """Save a traceback where the user can find it, next to the downloads.
+
+    Two destinations, tried independently: the app files directory first, then a
+    MediaStore copy under Download/HowWhyDownloader. A failure in either one never
+    skips the other, so a traceback that cannot be published is still on disk.
+    """
+    payload = text[-8000:]
     try:
         folder = app_files_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        local = folder / "crash.txt"
-        local.write_text(text[-8000:], encoding="utf-8")
+        (folder / "crash.txt").write_text(payload, encoding="utf-8")
     except Exception:
-        return
+        pass
     try:
         staging = Path(tempfile.mkdtemp(dir=stage_dir())) / "crash.txt"
-        staging.write_text(text[-8000:], encoding="utf-8")
+        staging.write_text(payload, encoding="utf-8")
         publish_download(staging)
+    except Exception:
+        pass
+
+
+def report_crash(text):
+    """Write the traceback, send it to stderr, then let it through untouched.
+
+    Never swallows: the caller re-raises so p4a shows its own dialog with the
+    traceback on screen, which is the only signal left if the file write fails.
+    """
+    write_crash(text)
+    try:
+        sys.stderr.write(text)
+        sys.stderr.flush()
     except Exception:
         pass
 
 
 class CrashHandler(ExceptionHandler):
     def handle_exception(self, inst):
-        write_crash("".join(traceback.format_exception(type(inst), inst, inst.__traceback__)))
+        report_crash("".join(traceback.format_exception(type(inst), inst, inst.__traceback__)))
         return ExceptionManager.RAISE
 
 
@@ -909,14 +928,18 @@ class DownloaderApp(App):
             self.set_progress(hi)
 
 
+def excepthook(kind, value, tb):
+    report_crash("".join(traceback.format_exception(kind, value, tb)))
+    sys.__excepthook__(kind, value, tb)
+
+
 def main():
     ExceptionManager.add_handler(CrashHandler())
-    sys.excepthook = lambda kind, value, tb: write_crash(
-        "".join(traceback.format_exception(kind, value, tb)))
+    sys.excepthook = excepthook
     try:
         DownloaderApp().run()
     except BaseException:
-        write_crash(traceback.format_exc())
+        report_crash(traceback.format_exc())
         raise
 
 
