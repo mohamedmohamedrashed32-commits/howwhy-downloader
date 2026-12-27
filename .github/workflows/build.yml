@@ -206,14 +206,19 @@ jobs:
               assert b"pingHost" not in dex, "the unpatched WebViewLoader is in the dex"
               dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
               assert b"127.0.0.1" in dex, "the app never builds a loopback url"
-              assert b"/boot" in dex, "the boot route is missing from the app"
               assert any(n.endswith("libsqlite3.so") for n in names), "libsqlite3.so is missing: yt-dlp needs sqlite3"
               import io, tarfile
               with tarfile.open(fileobj=io.BytesIO(archive.read("assets/private.tar"))) as tar:
                   packed = tar.getnames()
               print("private.tar sample:", packed[:10])
-              for needed in ("main.py", "index.html"):
-                  assert any(n.lstrip("./") == needed for n in packed), needed + " missing from private.tar"
+              assert any(n.lstrip("./") in ("main.py", "main.pyc") for n in packed), "the python entrypoint is missing from private.tar"
+              assert any(n.lstrip("./") == "index.html" for n in packed), "index.html is missing from private.tar"
+              # main.py is compiled into private.tar, so the boot route is checked there
+              with tarfile.open(fileobj=io.BytesIO(archive.read("assets/private.tar"))) as tar2:
+                  entry = next(m for m in tar2.getmembers()
+                               if m.name.lstrip("./") in ("main.py", "main.pyc"))
+                  entry_bytes = tar2.extractfile(entry).read()
+              assert b"/boot" in entry_bytes, "the boot route is missing from the packaged python"
           print("APK CHECKS PASS")
           PY
       - name: Slim, align and re-sign the APK
