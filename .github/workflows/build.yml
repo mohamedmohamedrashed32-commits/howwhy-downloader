@@ -133,6 +133,8 @@ jobs:
           "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" > /tmp/manifest-tree.txt
           grep -nE 'networkSecurityConfig|usesCleartextTraffic|versionName|compileSdkVersion' /tmp/manifest-tree.txt | head -20
           grep -q 'networkSecurityConfig' /tmp/manifest-tree.txt
+          grep -q 'extractNativeLibs' /tmp/manifest-tree.txt
+          grep -q 'extractNativeLibs=0xffffffff' /tmp/manifest-tree.txt && { echo "ERROR: extractNativeLibs is false"; exit 1; } || true
           "$aapt2" dump badging "$apk" > /tmp/badging.txt
           grep -E "versionCode|versionName" /tmp/badging.txt | head -3
           python - <<'PY'
@@ -161,6 +163,8 @@ jobs:
               bad = [n for n in libs if "SDL" in n or "kivy" in n]
               assert not bad, "SDL or Kivy libraries are still in the APK: %r" % (bad,)
               assert any("network_security_config" in n for n in names), "network security config missing from the APK"
+              dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
+              assert b"127.0.0.1:5391" in dex, "the WebView loader does not carry the port the app binds"
               assert any(n.endswith("libsqlite3.so") for n in names), "libsqlite3.so is missing: yt-dlp needs sqlite3"
               import io, tarfile
               with tarfile.open(fileobj=io.BytesIO(archive.read("assets/private.tar"))) as tar:
