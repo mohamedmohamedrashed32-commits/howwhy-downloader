@@ -137,7 +137,7 @@ jobs:
           p4a_dir="$HOME/p4a-patched"
           rm -rf "$p4a_dir"
           git clone --quiet -b master https://github.com/kivy/python-for-android.git "$p4a_dir"
-          git -C "$p4a_dir" reset --hard --quiet "$P4A_COMMIT"
+          git -C "$p4a_dir" reset --hard --quiet 58d21141f17c889bf8585f5665921d72028f8831
           echo "p4a at $(git -C "$p4a_dir" rev-parse --short HEAD)"
           python tools/patch_p4a.py "$p4a_dir"
           sed -i "/^\[app\]/a p4a.source_dir = $p4a_dir\nandroid.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
