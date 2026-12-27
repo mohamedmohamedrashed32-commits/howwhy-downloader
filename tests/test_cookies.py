@@ -1,9 +1,13 @@
-"""Desktop checks for the cookie control and the yt-dlp options it feeds."""
-import os, sys, tempfile
+"""Desktop checks for the cookie control, the yt-dlp options and the HTTP API."""
+import json
+import os
+import sys
+import tempfile
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-os.environ.setdefault("KIVY_NO_ARGS", "1")
-os.environ.setdefault("KIVY_NO_CONSOLELOG", "1")
 sys.path.insert(0, os.environ.get("APP_DIR", str(Path(__file__).resolve().parents[1])))
 
 import main  # noqa: E402
@@ -20,38 +24,66 @@ def check(name, ok, detail=""):
 tmp = Path(tempfile.mkdtemp())
 main.app_files_dir = lambda: tmp
 
-VALID = "# Netscape HTTP Cookie File\n.facebook.com\tTRUE\t/\tTRUE\t0\tc_user\t123\n.facebook.com\tTRUE\t/\tFALSE\t0\tdatr\t456\n"
+VALID = ("# Netscape HTTP Cookie File\n"
+         ".facebook.com\tTRUE\t/\tTRUE\t0\tc_user\t123\n"
+         ".facebook.com\tTRUE\t/\tFALSE\t0\tdatr\t456\n")
 JUNK = "this is not a cookie file\njust some words\n"
 
 check("junk is rejected", main.count_cookie_lines(JUNK) == 0)
 check("valid rows counted", main.count_cookie_lines(VALID) == 2)
 
-app = main.DownloaderApp()
-root = app.build()
-check("ui built with cookie field", root is not None and "cookie_text" in root.ids)
-check("starts with no cookies", app.cookie_count == 0 and "مفيش" in app.cookie_status, app.cookie_status)
+main.refresh_cookie_status()
+check("starts with no cookies", main.STATE["cookie_count"] == 0 and "مفيش" in main.STATE["cookie_status"])
 
-check("junk save refused", app.save_cookies(JUNK) is False)
-check("nothing written for junk", not app.cookie_path().exists())
+check("junk save refused", main.save_cookies(JUNK) is False)
+check("nothing written for junk", not main.cookie_path().exists())
 
-check("valid save works", app.save_cookies(VALID) is True)
-check("file stored", app.cookie_path().is_file())
-check("count updated", app.cookie_count == 2, app.cookie_count)
-check("status shows count", "2" in app.cookie_status, app.cookie_status)
+check("valid save works", main.save_cookies(VALID) is True)
+check("file stored", main.cookie_path().is_file())
+check("count updated", main.STATE["cookie_count"] == 2, main.STATE["cookie_count"])
+check("status shows count", "2" in main.STATE["cookie_status"], main.STATE["cookie_status"])
+check("cookiefile passed to yt-dlp",
+      main.ydl_options().get("cookiefile") == str(main.cookie_path()),
+      main.ydl_options().get("cookiefile"))
 
-opts = app.ydl_options()
-check("cookiefile passed to yt-dlp", opts.get("cookiefile") == str(app.cookie_path()), opts.get("cookiefile"))
+main.clear_cookies()
+check("clear removes file", not main.cookie_path().exists())
+check("clear resets count", main.STATE["cookie_count"] == 0)
+check("no cookiefile after clear", "cookiefile" not in main.ydl_options())
 
-app.clear_cookies()
-check("clear removes file", not app.cookie_path().exists())
-check("clear resets status", app.cookie_count == 0 and "مفيش" in app.cookie_status, app.cookie_status)
-check("no cookiefile after clear", "cookiefile" not in app.ydl_options())
+# ---- the HTTP layer the page actually talks to ----
+server = ThreadingHTTPServer(("127.0.0.1", 0), main.Handler)
+server.daemon_threads = True
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = "http://127.0.0.1:%d" % server.server_address[1]
 
-app.cookie_open = False
-app.toggle_cookies()
-check("cookie panel toggles open", app.cookie_open is True)
-app.toggle_cookies()
-check("cookie panel toggles closed", app.cookie_open is False)
+
+def post(path, payload):
+    request = urllib.request.Request(base + path, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode())
+
+
+with urllib.request.urlopen(base + "/", timeout=10) as response:
+    page = response.read().decode()
+check("page is served", "فحص الجودات" in page and "Cairo-Regular.ttf" in page)
+check("page carries the bridge", "/api/wait" in page and "/api/js-error" in page)
+
+check("cookies endpoint saves", post("/api/cookies", {"text": VALID}).get("saved") is True)
+check("cookie file written by the endpoint", main.cookie_path().is_file())
+check("cookies endpoint clears", post("/api/cookies/clear", {}).get("cleared") is True)
+
+check("bad url refused", post("/api/scan", {"url": "nope"}).get("accepted") is False)
+check("select with no rows refused", post("/api/select", {"index": 0}).get("selected") is False)
+check("download with no rows refused", post("/api/download", {"index": 0}).get("accepted") is False)
+
+state = json.loads(urllib.request.urlopen(base + "/api/wait?since=0&timeout=1", timeout=10).read())
+check("state has the fields the page renders",
+      {"busy", "status", "progress", "rows", "selected", "cookie_status"} <= set(state), sorted(state))
+check("state carries a version", isinstance(state.get("version"), int), state.get("version"))
+
+server.shutdown()
 
 print("\nRESULT", "PASS" if not failures else "FAIL " + ", ".join(failures))
 sys.exit(0 if not failures else 1)
