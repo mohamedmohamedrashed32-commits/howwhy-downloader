@@ -456,12 +456,13 @@ def build_rows(formats, allow_merge):
                 continue
             total = (size or 0) + (merge_audio.get("filesize")
                                    or merge_audio.get("filesize_approx") or 0)
-            video.append(row(fmt, "merge", ("%dp" % height) if height else ar("فيديو"),
-                             "MP4 مدموج مع الصوت", total, merge_audio["format_id"]))
+            video.append(row(fmt, "merge",
+                             ("%dp  مع دمج الصوت" % height) if height else ar("فيديو  مع دمج الصوت"),
+                             "MP4", total, merge_audio["format_id"]))
             continue
         if not acodec:
             continue
-        title = ("%dp" % height) if height else ar("فيديو")
+        title = ("%dp  مع صوت" % height) if height else ar("فيديو  مع صوت")
         if ext == "mp4":
             video.append(row(fmt, "video", title, "MP4", size))
         else:

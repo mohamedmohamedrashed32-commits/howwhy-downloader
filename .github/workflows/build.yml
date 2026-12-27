@@ -183,7 +183,7 @@ jobs:
           name = re.search(r"versionName='([^']+)'", text).group(1)
           print("versionCode", code, "versionName", name)
           assert code > 1030103, "versionCode must be above the Kivy build's 1030103"
-          assert name == "2.0", "versionName should be 2.0"
+          assert name == "2.1", "versionName should be 2.1"
           PY
           p4a_dir="$HOME/p4a-patched"
           blacklist="$p4a_dir/pythonforandroid/bootstraps/webview/build/blacklist.txt"

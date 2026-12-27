@@ -1,5 +1,5 @@
-"""Desktop checks for the quality list and the yt-dlp format selection."""
-import functools, http.server, os, socketserver, sys, tempfile, threading
+"""Desktop checks for the two quality lists, the page and the yt-dlp format selection."""
+import functools, http.server, os, socketserver, sys, tempfile, threading, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("APP_DIR", str(Path(__file__).resolve().parents[1])))
@@ -33,14 +33,16 @@ def check(name, condition, detail=""):
 
 rows = main.build_rows(YT, False)
 ids = [r["id"] for r in rows]
-check("v1-style list hides split video", ids == ["18", "140", "251"], ids)
-check("v1-style list has no merge rows", all(r["kind"] != "merge" for r in rows))
-check("progressive video labelled with sound", rows[0]["short"].endswith("مع صوت"), rows[0])
+check("no merge rows without merging", all(r["kind"] != "merge" for r in rows), ids)
+check("video list first, audio list second",
+      [r["kind"] for r in rows] == ["video", "audio"], [r["kind"] for r in rows])
+check("audio list keeps only the m4a track",
+      [r["id"] for r in rows if r["kind"] == "audio"] == ["140"], ids)
+check("progressive video labelled with sound", rows[0]["short"].endswith("مع صوت"), rows[0]["short"])
 
 rows = main.build_rows(YT, True)
 by_id = {r["id"]: r for r in rows}
-check("android list offers 1080p split video", "137" in by_id, list(by_id))
-check("1080p row is a merge row", by_id.get("137", {}).get("kind") == "merge")
+check("1080p split video offered as a merge row", by_id.get("137", {}).get("kind") == "merge")
 check("1080p row pairs the m4a track", by_id.get("137", {}).get("audio_id") == "140")
 check("1080p row adds both sizes", by_id.get("137", {}).get("size") == 54_000_000,
       by_id.get("137", {}).get("size"))
@@ -48,11 +50,21 @@ check("1080p label says merge", "دمج" in by_id["137"]["short"], by_id["137"][
 check("vp9 split video still hidden", "313" not in by_id)
 check("drm format hidden", "drm1" not in by_id)
 check("empty format hidden", "233" not in by_id)
-check("audio rows kept on android", {"140", "251"} <= set(by_id))
+check("video list is the mp4 rows",
+      [r["id"] for r in rows if r["kind"] in ("video", "merge")] == ["137", "18"],
+      [r["id"] for r in rows if r["kind"] in ("video", "merge")])
+check("audio list keeps only the m4a track",
+      [r["id"] for r in rows if r["kind"] == "audio"] == ["140"],
+      [r["id"] for r in rows if r["kind"] == "audio"])
+check("opus track stays out of the audio list", "251" not in by_id)
 
 no_aac = [f for f in YT if f["format_id"] != "140"]
 rows = main.build_rows(no_aac, True)
-check("no aac audio means no split video", [r["id"] for r in rows] == ["18", "251"],
+check("no aac audio means no split video",
+      [r["id"] for r in rows if r["kind"] in ("video", "merge")] == ["18"],
+      [r["id"] for r in rows])
+check("audio falls back to the opus track when there is no m4a",
+      [r["id"] for r in rows if r["kind"] == "audio"] == ["251"],
       [r["id"] for r in rows])
 
 h264_only = [{"format_id": "299", "ext": "mp4", "vcodec": "h264", "acodec": "none",
@@ -70,8 +82,36 @@ check("no video row is a silent stream",
       all(("مع صوت" in r["short"]) or ("دمج" in r["short"]) for r in video_rows),
       [r["short"] for r in video_rows])
 check("rows carry a size when the site gives one",
-      all(r["size"] > 0 for r in full if r["id"] in ("137", "18", "140", "251")),
+      all(r["size"] > 0 for r in full if r["id"] in ("137", "18", "140")),
       [(r["id"], r["size"]) for r in full])
+
+# ---- the state the page reads ----
+main.STATE["rows"] = full
+snap = main.snapshot()
+check("state splits into video and audio",
+      [r["id"] for r in snap["video"]] == ["137", "18"]
+      and [r["id"] for r in snap["audio"]] == ["140"],
+      (snap["video"], snap["audio"]))
+check("each row is id, label, meta, state, percent",
+      all(set(r) == {"id", "label", "meta", "state", "percent"}
+          for r in snap["video"] + snap["audio"]),
+      (snap["video"] + snap["audio"])[:1])
+check("rows start idle at zero",
+      all(r["state"] == "idle" and r["percent"] == 0 for r in snap["video"] + snap["audio"]))
+check("row ids are unique across both lists",
+      len({r["id"] for r in snap["video"] + snap["audio"]})
+      == len(snap["video"]) + len(snap["audio"]))
+
+# ---- the page the server hands out ----
+port, servers = main.start_servers()
+request = urllib.request.Request("http://127.0.0.1:%d/" % port,
+                                 headers={"Cookie": "howwhy=" + main.TOKEN})
+page = urllib.request.urlopen(request, timeout=20).read()
+want = (Path(main.APP_DIR) / "ui" / "index.html").read_bytes()
+check("serves ui/index.html", page == want, "%d vs %d bytes" % (len(page), len(want)))
+check("page has both lists", b'id="video"' in page and b'id="audio"' in page)
+for server in servers:
+    server.shutdown()
 
 # ---- yt-dlp format selection and file naming ----
 work = Path(tempfile.mkdtemp())

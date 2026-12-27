@@ -84,9 +84,10 @@ jar = http.cookiejar.CookieJar()
 browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 with browser.open(base + "/boot?t=" + main.TOKEN, timeout=10) as response:
     page = response.read().decode()
-check("boot hands over the page", "فحص الجودات" in page and "Cairo-Regular.ttf" in page)
+check("boot hands over the page", "لسه مفيش جودات" in page and "Cairo-Regular.ttf" in page)
 check("boot set the cookie", any(c.name == main.COOKIE and c.value == main.TOKEN for c in jar))
-check("the token is injected into the page", main.TOKEN in page)
+check("the page carries no token", main.TOKEN not in page)
+check("the page has both lists", 'id="video"' in page and 'id="audio"' in page)
 try:
     get("/static/Cairo-Regular.ttf", token=False)
     refused = False
