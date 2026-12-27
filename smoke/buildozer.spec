@@ -11,4 +11,5 @@ android.permissions = INTERNET,ACCESS_NETWORK_STATE
 android.api = 34
 android.minapi = 30
 android.archs = arm64-v8a
+android.res_xml = network_security_config.xml
 android.allow_backup = False
