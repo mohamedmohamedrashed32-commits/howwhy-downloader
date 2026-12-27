@@ -63,13 +63,13 @@ base = "http://127.0.0.1:%d" % server.server_address[1]
 def post(path, payload):
     request = urllib.request.Request(base + path, data=json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json",
-                                              "X-HowWhy-Token": main.TOKEN})
+                                              "Cookie": main.COOKIE + "=" + main.TOKEN})
     with urllib.request.urlopen(request, timeout=10) as response:
         return json.loads(response.read().decode())
 
 
 def get(path, token=True):
-    headers = {"X-HowWhy-Token": main.TOKEN} if token else {}
+    headers = {"Cookie": main.COOKIE + "=" + main.TOKEN} if token else {}
     request = urllib.request.Request(base + path, headers=headers)
     return urllib.request.urlopen(request, timeout=10)
 
@@ -94,6 +94,20 @@ try:
 except urllib.error.HTTPError as error:
     refused = error.code == 403
 check("a static file without the cookie is refused", refused)
+try:
+    urllib.request.urlopen(urllib.request.Request(
+        base + "/api/state", headers={"X-HowWhy-Token": main.TOKEN}), timeout=10)
+    header_refused = False
+except urllib.error.HTTPError as error:
+    header_refused = error.code == 403
+check("the token header is not a credential", header_refused)
+try:
+    urllib.request.urlopen(urllib.request.Request(
+        base + "/api/state?t=" + main.TOKEN), timeout=10)
+    query_refused = False
+except urllib.error.HTTPError as error:
+    query_refused = error.code == 403
+check("a token in the query is not a credential either", query_refused)
 try:
     urllib.request.urlopen(urllib.request.Request(
         base + "/api/state", headers={"Host": "evil.example"}), timeout=10)

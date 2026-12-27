@@ -172,6 +172,8 @@ jobs:
           "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" > /tmp/manifest-tree.txt
           grep -nE 'networkSecurityConfig|usesCleartextTraffic|versionName|compileSdkVersion' /tmp/manifest-tree.txt | head -20
           grep -q 'networkSecurityConfig' /tmp/manifest-tree.txt
+          grep -q 'ServiceNazel' /tmp/manifest-tree.txt
+          grep -q 'foregroundServiceType' /tmp/manifest-tree.txt
           grep -q 'extractNativeLibs' /tmp/manifest-tree.txt
           grep -q 'extractNativeLibs=0xffffffff' /tmp/manifest-tree.txt && { echo "ERROR: extractNativeLibs is false"; exit 1; } || true
           "$aapt2" dump badging "$apk" > /tmp/badging.txt
@@ -183,7 +185,7 @@ jobs:
           name = re.search(r"versionName='([^']+)'", text).group(1)
           print("versionCode", code, "versionName", name)
           assert code > 1030103, "versionCode must be above the Kivy build's 1030103"
-          assert name == "2.1", "versionName should be 2.1"
+          assert name == "2.2", "versionName should be 2.2"
           PY
           p4a_dir="$HOME/p4a-patched"
           blacklist="$p4a_dir/pythonforandroid/bootstraps/webview/build/blacklist.txt"
@@ -214,6 +216,7 @@ jobs:
               print("private.tar sample:", packed[:10])
               assert any(n.lstrip("./") in ("main.py", "main.pyc") for n in packed), "the python entrypoint is missing from private.tar"
               assert any(n.lstrip("./") == "index.html" for n in packed), "index.html is missing from private.tar"
+              assert any(n.lstrip("./") == "service.py" for n in packed), "the service entrypoint is missing from private.tar"
               # main.py is compiled into private.tar, so the boot route is checked there
               with tarfile.open(fileobj=io.BytesIO(archive.read("assets/private.tar"))) as tar2:
                   entry = next(m for m in tar2.getmembers()

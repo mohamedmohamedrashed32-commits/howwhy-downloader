@@ -113,6 +113,28 @@ check("page has both lists", b'id="video"' in page and b'id="audio"' in page)
 for server in servers:
     server.shutdown()
 
+# ---- the journal the service rebuilds from ----
+journal_home = Path(tempfile.mkdtemp())
+main.app_files_dir = lambda: journal_home
+main.journal({"event": "scan", "url": "https://example.com/v", "title": "تجربة",
+              "rows": [dict(r) for r in full], "status": "العنوان: تجربة"})
+main.journal({"event": "row", "id": "18", "state": "done", "percent": 100})
+main.journal({"event": "row", "id": "137", "state": "active", "percent": 40})
+check("the journal is written to disk", main.journal_path().is_file())
+check("replay reads the journal", main.replay_journal() is True)
+replayed = {r["id"]: r for r in main.STATE["rows"]}
+check("replay keeps a finished row", replayed["18"]["state"] == "done", replayed.get("18"))
+check("replay turns a cut download into failed",
+      replayed["137"]["state"] == "failed", replayed.get("137"))
+check("replay is not busy", main.STATE["busy"] is False, main.STATE["busy"])
+check("replay says the download was cut", "اتقطع" in main.STATE["status"], main.STATE["status"])
+replayed_state = main.snapshot()
+check("replay feeds both lists",
+      [r["id"] for r in replayed_state["video"]] == ["137", "18"]
+      and [r["id"] for r in replayed_state["audio"]] == ["140"],
+      ([r["id"] for r in replayed_state["video"]],
+       [r["id"] for r in replayed_state["audio"]]))
+
 # ---- yt-dlp format selection and file naming ----
 work = Path(tempfile.mkdtemp())
 (work / "v.mp4").write_bytes(os.urandom(700_000))

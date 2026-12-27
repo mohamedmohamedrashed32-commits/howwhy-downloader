@@ -35,7 +35,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # match it. An uncommon port plus a token keeps other apps on the phone out of
 # the loopback server without breaking the loader's own navigation.
 PORT = int(os.environ.get("HOWWHY_PORT", "5391"))
-TOKEN = secrets.token_urlsafe(24)
 COOKIE = "howwhy"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web" if (APP_DIR / "web" / "index.html").is_file() else APP_DIR
@@ -102,8 +101,14 @@ def set_state(**changes):
     bump()
 
 
+_last_status = [""]
+
+
 def say(text, bad=False):
     set_state(status=text, status_bad=bool(bad))
+    if text != _last_status[0]:
+        _last_status[0] = text
+        journal({"event": "status", "text": text})
 
 
 def set_progress(value):
@@ -209,6 +214,126 @@ def app_files_dir():
             pass
     override = os.environ.get("HOWWHY_HOME")
     return Path(override) if override else Path.home() / ".howwhy-downloader"
+
+
+def token_path():
+    return app_files_dir() / "session.token"
+
+
+def load_token():
+    """One loopback secret shared by the activity and the service.
+
+    It lives in the app's private files, so a restarted service and a reopened
+    activity agree without either trusting the other's memory. The file is
+    created once and reused.
+    """
+    path = token_path()
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+        if len(value) >= 16:
+            return value
+    except OSError:
+        pass
+    value = secrets.token_urlsafe(24)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n", encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return value
+
+
+def port_path():
+    return app_files_dir() / "port.txt"
+
+
+def write_port(port):
+    try:
+        path = port_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("%d\n" % port, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def read_port():
+    try:
+        return int(port_path().read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+TOKEN = load_token()
+
+
+def journal_path():
+    return app_files_dir() / "journal.jsonl"
+
+
+def journal(event):
+    """Append one line to the on-disk journal.
+
+    The service process can be killed at any moment, so this file is the only
+    state that survives it. It is written on events, never on every progress
+    tick, so a download does not fsync itself to death.
+    """
+    try:
+        path = journal_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def replay_journal(limit=400):
+    """Rebuild the page's state from the journal; the newest scan wins."""
+    events = []
+    try:
+        with open(journal_path(), encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        return False
+    rows, url, title, status, interrupted = [], "", "", "", False
+    for event in events[-limit:]:
+        kind = event.get("event")
+        if kind == "scan":
+            rows = [dict(row) for row in event.get("rows") or []]
+            url = event.get("url") or ""
+            title = event.get("title") or ""
+            status = event.get("status") or ""
+        elif kind == "row" and rows:
+            for row in rows:
+                if str(row.get("id")) == str(event.get("id")):
+                    row["state"] = event.get("state", row.get("state", "idle"))
+                    row["percent"] = event.get("percent", row.get("percent", 0))
+                    break
+        elif kind == "status":
+            status = event.get("text") or ""
+    for row in rows:
+        if row.get("state") == "active":
+            row["state"] = "failed"
+            row["percent"] = 0
+            interrupted = True
+    if interrupted:
+        status = ar("التحميل اللي كان شغال اتقطع. جرّب تاني.")
+    set_state(rows=rows, url=url, scanned_url=url, title=title, busy=False,
+              active=None, status=status, progress=0.0, status_bad=interrupted)
+    return bool(rows or url)
 
 
 def stage_dir():
@@ -641,6 +766,8 @@ def _scan(url):
     set_state(busy=False, rows=rows, selected=0 if rows else -1,
               scanned_url=url, title=title)
     say((ar("العنوان: ") + title[:40]) if rows else ar("مفيش جودات اتلاقت"))
+    journal({"event": "scan", "url": url, "title": title, "rows": rows,
+             "status": STATE["status"]})
 
 
 def select_row(index):
@@ -687,6 +814,7 @@ def start_download(value):
     set_state(busy=True, selected=index, progress=0.0, status=ar("بيتحمل..."),
               active=chosen["id"])
     set_row(chosen["id"], state="active", percent=0)
+    journal({"event": "row", "id": chosen["id"], "state": "active", "percent": 0})
     threading.Thread(target=_download, args=(url, chosen), daemon=True).start()
     return True
 
@@ -727,10 +855,12 @@ def _download(url, chosen):
             target = publish_download(output)
         set_progress(100)
         set_row(row_id, state="done", percent=100)
+        journal({"event": "row", "id": row_id, "state": "done", "percent": 100})
         say(ar("تم التحميل في: ") + str(target))
     except Exception as error:
         set_progress(0)
         set_row(row_id, state="failed", percent=0)
+        journal({"event": "row", "id": row_id, "state": "failed", "percent": 0})
         say(ar("فشل التحميل: ") + str(error)[:70], bad=True)
     finally:
         set_state(busy=False, active=None)
@@ -789,14 +919,14 @@ class Handler(BaseHTTPRequestHandler):
         return host in ("127.0.0.1:%d" % port, "localhost:%d" % port, "[::1]:%d" % port)
 
     def _authorised(self):
-        """Loopback is shared with every other app on the phone, so prove the caller."""
+        """Loopback is shared with every other app on the phone, so prove the caller.
+
+        The page cannot read the cookie (it is HttpOnly), so the cookie is the
+        only credential any route accepts. /boot is the single route that trades
+        the token for it.
+        """
         if not self._host_ok():
             return False
-        if self.headers.get("X-HowWhy-Token") == TOKEN:
-            return True
-        query = self.path.split("?", 1)[1] if "?" in self.path else ""
-        if ("t=" + TOKEN) in query.split("&"):
-            return True
         cookies = self.headers.get("Cookie") or ""
         return (COOKIE + "=" + TOKEN) in [part.strip() for part in cookies.split(";")]
 
@@ -904,10 +1034,16 @@ def preload():
 
 
 class OpenHandler(Handler):
-    """Only used on the fallback port, when the WebView handoff itself failed."""
+    """Last resort on the loader's own port: the splash, and nothing else."""
 
     def _authorised(self):
-        return True
+        return False
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            return self._send(200, SPLASH, "text/html; charset=utf-8")
+        return self._send(403, "forbidden", "text/plain; charset=utf-8")
 
 
 def start_servers():
@@ -916,7 +1052,11 @@ def start_servers():
     The loader pings "localhost" but loads "127.0.0.1", so both families have to
     answer or the app can sit on the loading screen forever.
     """
-    v4 = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    try:
+        v4 = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as error:
+        log_line("port %d is busy (%r); taking any free port" % (PORT, error))
+        v4 = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = v4.server_address[1]
     servers = [v4]
     try:
@@ -937,7 +1077,6 @@ def show_in_webview(url):
     try:
         from jnius import autoclass
 
-        activity = autoclass("org.kivy.android.PythonActivity")
         try:
             activity.mOpenExternalLinksInBrowser = True
         except Exception as error:
@@ -949,16 +1088,140 @@ def show_in_webview(url):
         return False
 
 
-def main():
-    sys.excepthook = excepthook
+CHANNEL_ID = "nazel-service"
+NOTIFICATION_ID = 1
+
+
+def post_notification(text):
+    """A visible, low-importance notification keeps the service process alive.
+
+    p4a starts the service foreground on a channel it makes IMPORTANCE_NONE, so
+    the notification it posts is invisible. This reposts ours on a low-importance
+    channel, through the service instance itself.
+    """
     try:
-        refresh_cookie_status()
+        from jnius import autoclass
+
+        service = autoclass("org.kivy.android.PythonService").mService
+        if service is None:
+            return False
+        Context = autoclass("android.content.Context")
+        Manager = autoclass("android.app.NotificationManager")
+        Channel = autoclass("android.app.NotificationChannel")
+        Builder = autoclass("android.app.Notification$Builder")
+        PendingIntent = autoclass("android.app.PendingIntent")
+        Intent = autoclass("android.content.Intent")
+        manager = service.getSystemService(Context.NOTIFICATION_SERVICE)
+        manager.createNotificationChannel(
+            Channel(CHANNEL_ID, ar("نازل"), Manager.IMPORTANCE_LOW))
+        builder = Builder(service, CHANNEL_ID)
+        builder.setContentTitle(ar("نازل"))
+        builder.setContentText(text)
+        builder.setSmallIcon(service.getApplicationInfo().icon)
+        builder.setOngoing(True)
+        builder.setOnlyAlertOnce(True)
+        try:
+            Class = autoclass("java.lang.Class")
+            Intent = autoclass("android.content.Intent")
+            PendingIntent = autoclass("android.app.PendingIntent")
+            target = Class.forName("org.kivy.android.PythonActivity")
+            flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+            builder.setContentIntent(
+                PendingIntent.getActivity(service, 0, Intent(service, target), flags))
+        except Exception as error:
+            log_line("notification without a tap target: %r" % (error,))
+        service.startForeground(NOTIFICATION_ID, builder.build())
+        return True
+    except Exception as error:
+        log_line("could not post the service notification: %r" % (error,))
+        return False
+
+
+def run_service():
+    """The service process: it owns the local server and the download engine.
+
+    It is started only from the activity, it rebuilds what it shows from the
+    journal, and it keeps running after the activity is gone.
+    """
+    sys.excepthook = excepthook
+    replay_journal()
+    refresh_cookie_status()
+    post_notification(ar("بيحمل في الخلفية"))
+    try:
         port, _servers = start_servers()
     except Exception:
-        detail = "could not start the local server:\n" + traceback.format_exc()
+        detail = "the service could not start the local server:\n" + traceback.format_exc()
         log_line(detail)
         write_crash(detail)
         sys.exit(1)
+    write_port(port)
+    log_line("service serving on 127.0.0.1:%d" % port)
+    threading.Thread(target=preload, daemon=True).start()
+    while True:
+        time.sleep(3600)
+
+
+def start_background_service():
+    """Start the foreground service from the activity, and only from here."""
+    try:
+        from jnius import autoclass
+
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        service_class = autoclass(activity.getPackageName() + ".ServiceNazel")
+        service_class.start(activity, "")
+        return True
+    except Exception as error:
+        log_line("could not start the background service: %r" % (error,))
+        return False
+
+
+def ask_notification_permission():
+    """Android 13+ hides the service notification until this is granted."""
+    try:
+        from android.permissions import Permission, request_permissions
+
+        request_permissions([Permission.POST_NOTIFICATIONS])
+    except Exception as error:
+        log_line("notification permission not requested: %r" % (error,))
+
+
+def wait_for_port(timeout=20.0):
+    """Wait for the service to answer on loopback, and return its port."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        port = read_port()
+        if port:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    return port
+            except OSError:
+                pass
+        time.sleep(0.2)
+    return 0
+
+
+def main():
+    sys.excepthook = excepthook
+    refresh_cookie_status()
+    port = 0
+    if IS_ANDROID:
+        ask_notification_permission()
+        start_background_service()
+        port = wait_for_port()
+        if not port:
+            log_line("the background service did not answer; serving from the activity")
+    if not port:
+        # No service: serve from the activity so the app still works, it just
+        # will not survive being closed.
+        try:
+            port, _servers = start_servers()
+        except Exception:
+            detail = "could not start the local server:\n" + traceback.format_exc()
+            log_line(detail)
+            write_crash(detail)
+            sys.exit(1)
+        write_port(port)
+        threading.Thread(target=preload, daemon=True).start()
     url = "http://127.0.0.1:%d/boot?t=%s" % (port, TOKEN)
     log_line("howwhy serving on %s" % url)
     try:
@@ -968,17 +1231,16 @@ def main():
     except Exception:
         pass
     print(url, flush=True)
-    threading.Thread(target=preload, daemon=True).start()
     if IS_ANDROID and not show_in_webview(url):
-        # Do not leave the phone on the spinner: serve the loader's own port so
-        # the bootstrap can still reach the page, and say so in the log.
+        # Do not leave the phone on the spinner: answer on the loader's own port
+        # with the splash page, and say so in the log.
         try:
-            fallback = ThreadingHTTPServer(("127.0.0.1", LOADER_PORT), OpenHandler)
+            fallback = ThreadingHTTPServer(("127.0.0.1", PORT), OpenHandler)
             fallback.daemon_threads = True
             threading.Thread(target=fallback.serve_forever, daemon=True).start()
-            log_line("WebView handoff failed; serving without a token on port %d" % LOADER_PORT)
+            log_line("WebView handoff failed; splash only on port %d" % PORT)
         except OSError as error:
-            log_line("fallback port %d also failed: %r" % (LOADER_PORT, error))
+            log_line("fallback port %d also failed: %r" % (PORT, error))
     while True:
         time.sleep(3600)
 
