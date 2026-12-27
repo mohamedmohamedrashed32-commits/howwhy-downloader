@@ -104,15 +104,13 @@
     </div>
     <div class="status" id="cookie-status"></div>
     <div id="cookie-panel" class="hidden">
-      <div class="label">ملف الكوكيز</div>
-      <input id="cookie-file" type="file" accept=".txt,text/plain">
-      <div class="label" style="margin-top:12px">أو الصق محتوى الملف</div>
+      <div class="label">الصق محتوى ملف الكوكيز</div>
       <textarea id="cookie-text" placeholder="# Netscape HTTP Cookie File" spellcheck="false"></textarea>
       <div class="row">
         <button id="cookie-save">حفظ</button>
         <button id="cookie-clear">مسح</button>
       </div>
-      <div class="hint">الملف بيتبعت كنص وميتخزنش في أي مكان بره التطبيق.</div>
+      <div class="hint">الكوكيز بتتخزن على الجهاز بس وميتخزنش في أي مكان بره التطبيق.</div>
     </div>
   </div>
 </div>
@@ -225,18 +223,6 @@
     $('cookie-text').value = '';
     post('/api/cookies/clear', {});
   });
-  $('cookie-file').addEventListener('change', function (event) {
-    var file = event.target.files && event.target.files[0];
-    if (!file) { return; }
-    var reader = new FileReader();
-    reader.onload = function () {
-      $('cookie-text').value = String(reader.result || '');
-      post('/api/cookies', {text: String(reader.result || '')});
-    };
-    reader.onerror = function () { reportError('could not read the picked file'); };
-    reader.readAsText(file);
-  });
-
   pull();
 })();
 </script>
