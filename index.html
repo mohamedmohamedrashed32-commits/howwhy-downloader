@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>How &amp; Why Downloader</title>
 <style>
-  @font-face { font-family: Cairo; src: url('/static/Cairo-Regular.ttf'); font-weight: 400; }
-  @font-face { font-family: Cairo; src: url('/static/Cairo-Bold.ttf'); font-weight: 700; }
+  @font-face { font-family: Cairo; src: url('/static/Cairo-Regular.ttf?t=__TOKEN__'); font-weight: 400; }
+  @font-face { font-family: Cairo; src: url('/static/Cairo-Bold.ttf?t=__TOKEN__'); font-weight: 700; }
   :root {
     --bg: #07080b;
     --card: rgba(255,255,255,.05);
@@ -119,13 +119,19 @@
 
 <script>
 (function () {
-  var seen = 0, rows = [], selected = -1, busy = false;
+  var TOKEN = '__TOKEN__';
+  var seen = 0, rows = [], selected = -1, busy = false, warnedAt = 0;
   var $ = function (id) { return document.getElementById(id); };
+  var auth = { 'X-HowWhy-Token': TOKEN };
+
+  function withToken(path) {
+    return path + (path.indexOf('?') >= 0 ? '&' : '?') + 't=' + encodeURIComponent(TOKEN);
+  }
 
   function post(path, payload) {
-    return fetch(path, {
+    return fetch(withToken(path), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-HowWhy-Token': TOKEN },
       body: JSON.stringify(payload || {})
     }).then(function (r) { return r.json(); }).catch(function (e) {
       reportError('post ' + path + ' failed: ' + e);
@@ -135,7 +141,7 @@
 
   function reportError(message) {
     try {
-      navigator.sendBeacon && navigator.sendBeacon('/api/js-error',
+      navigator.sendBeacon && navigator.sendBeacon(withToken('/api/js-error'),
         new Blob([JSON.stringify({message: String(message), source: location.href, line: 0, stack: ''})],
           {type: 'application/json'}));
     } catch (e) { /* nothing else to do */ }
@@ -148,7 +154,16 @@
     reportError('unhandled rejection: ' + (event.reason && event.reason.stack || event.reason));
   };
 
+  function guardBack() {
+    if (!busy || Date.now() - warnedAt < 5000) { return; }
+    warnedAt = Date.now();
+    history.pushState({guard: 1}, '');
+    $('status').textContent = 'التحميل لسه شغال. اضغط رجوع تاني لو عايز تقفل التطبيق.';
+  }
+  window.addEventListener('popstate', guardBack);
+
   function render(state) {
+    if (state.busy && !busy) { history.pushState({guard: 1}, ''); }
     busy = !!state.busy;
     $('status').textContent = state.status || '';
     $('bar').style.width = Math.max(0, Math.min(100, state.progress || 0)) + '%';
@@ -184,7 +199,7 @@
   }
 
   function pull() {
-    fetch('/api/wait?since=' + seen + '&timeout=20', {cache: 'no-store'})
+    fetch(withToken('/api/wait?since=' + seen + '&timeout=20'), {cache: 'no-store', headers: auth})
       .then(function (r) { return r.json(); })
       .then(function (state) {
         if (typeof state.version === 'number') { seen = state.version; }
