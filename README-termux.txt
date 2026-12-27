@@ -7,10 +7,13 @@ phone and you use it in Chrome. Nothing is installed by run.sh.
 First time only (once per phone):
     pkg install python
     pip install yt-dlp
+    pkg install ffmpeg      # only needed for video, it merges the audio track
 
 Every time:
     sh run.sh
-then open the address it prints, http://127.0.0.1:5000/, in Chrome.
+It prints a link like http://127.0.0.1:54321/?t=... - open exactly that link in
+Chrome. The port is picked at random each launch and the token in the link is
+what lets the page talk to the app, so other apps on the phone cannot reach it.
 
 Downloads land in ~/storage/downloads/HowWhyDownloader when you have run
 termux-setup-storage, otherwise in ~/Downloads/HowWhyDownloader.
