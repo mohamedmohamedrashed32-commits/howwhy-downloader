@@ -216,7 +216,7 @@ jobs:
               print("private.tar sample:", packed[:10])
               assert any(n.lstrip("./") in ("main.py", "main.pyc") for n in packed), "the python entrypoint is missing from private.tar"
               assert any(n.lstrip("./") == "index.html" for n in packed), "index.html is missing from private.tar"
-              assert any(n.lstrip("./") == "service.py" for n in packed), "the service entrypoint is missing from private.tar"
+              assert any(n.lstrip("./") in ("service.py", "service.pyc") for n in packed), "the service entrypoint is missing from private.tar"
               # main.py is compiled into private.tar, so the boot route is checked there
               with tarfile.open(fileobj=io.BytesIO(archive.read("assets/private.tar"))) as tar2:
                   entry = next(m for m in tar2.getmembers()
