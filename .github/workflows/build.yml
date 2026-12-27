@@ -202,9 +202,9 @@ jobs:
               bad = [n for n in libs if "SDL" in n or "kivy" in n]
               assert not bad, "SDL or Kivy libraries are still in the APK: %r" % (bad,)
               assert any("network_security_config" in n for n in names), "network security config missing from the APK"
+              dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
               assert b"OnBackInvokedCallback" in dex, "the back-key patch is not in the dex"
               assert b"pingHost" not in dex, "the unpatched WebViewLoader is in the dex"
-              dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
               assert b"127.0.0.1" in dex, "the app never builds a loopback url"
               assert any(n.endswith("libsqlite3.so") for n in names), "libsqlite3.so is missing: yt-dlp needs sqlite3"
               import io, tarfile
