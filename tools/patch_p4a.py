@@ -2,12 +2,15 @@
 
     python tools/patch_p4a.py <p4a_dir>
 
-Three changes, all deliberate and recorded in the design:
+Four changes, all deliberate and recorded in the design:
   1. WebViewLoader neither pings nor navigates. Python binds an ephemeral port
      and is the only thing that calls loadUrl, so no fixed port can be squatted.
   2. Back backgrounds the app: OnBackInvokedCallback on API 33+, onKeyDown below.
   3. History is cleared once the real page has loaded, so the boot URL with its
      token is not left in the back stack.
+  4. The manifest template stops forcing usesCleartextTraffic="true". The app
+     ships a network security config that permits cleartext for 127.0.0.1 only,
+     and a blanket attribute would let the WebView load any http origin.
 """
 import pathlib
 import sys
@@ -83,6 +86,17 @@ def main(argv):
                             }
                         }""",
             "history cleared after the real page loads")
+
+    # 4. no blanket cleartext: the network security config decides
+    manifest = root / "pythonforandroid/bootstraps/webview/build/templates/AndroidManifest.tmpl.xml"
+    text = manifest.read_text()
+    if 'android:usesCleartextTraffic="true"' not in text:
+        raise SystemExit("patch anchor missing: manifest cleartext attribute")
+    text = text.replace('                 android:usesCleartextTraffic="true"\n', "", 1)
+    manifest.write_text(text)
+    if "usesCleartextTraffic" in text:
+        raise SystemExit("manifest still carries usesCleartextTraffic after patching")
+    print("patched manifest: no blanket cleartext traffic")
 
     text = activity.read_text()
     for marker in ("OnBackInvokedCallback", "moveTaskToBack(true)", "clearHistory()"):
