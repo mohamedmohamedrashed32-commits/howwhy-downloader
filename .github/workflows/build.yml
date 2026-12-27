@@ -26,8 +26,7 @@ jobs:
       - name: Install desktop test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libgl1 libgles2 libmtdev1 xvfb
-          python -m pip install 'kivy==2.3.1' "yt-dlp==$YTDLP_VERSION"
+          python -m pip install "yt-dlp==$YTDLP_VERSION"
       - name: Check the bundled yt-dlp is current
         run: |
           python - <<'PY'
@@ -85,15 +84,12 @@ jobs:
           deps="$RUNNER_TEMP/nazel-python"
           python -m pip install --target "$deps" --only-binary=:all: --no-deps --no-compile \
             "yt-dlp==$YTDLP_VERSION" certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
-          cp -r "$deps"/{yt_dlp,certifi,arabic_reshaper,bidi,six.py} .
+          cp -r "$deps"/{yt_dlp,certifi,six.py} .
           cp "$deps/yt_dlp-$YTDLP_VERSION.dist-info/licenses/LICENSE" yt-dlp-license.txt
           cp "$deps/certifi-2026.11.20.dist-info/licenses/LICENSE" certifi-license.txt
-          cp "$deps/arabic_reshaper-3.0.0.dist-info/LICENSE" arabic-reshaper-license.txt
-          cp "$deps/python_bidi-0.4.2.dist-info/COPYING" python-bidi-copying.txt
-          cp "$deps/python_bidi-0.4.2.dist-info/COPYING.LESSER" python-bidi-license.txt
           cp "$deps/six-1.17.0.dist-info/LICENSE" six-license.txt
-          python -c 'import arabic_reshaper, bidi.algorithm, certifi, yt_dlp; from pathlib import Path; assert Path(certifi.where()).is_file()'
-          sed -i 's/^requirements = .*/requirements = python3,kivy==2.3.1,android,pyjnius/; s/^source.include_exts = .*/source.include_exts = py,png,jpg,kv,atlas,json,txt,ttf,pem/' buildozer.spec
+          python -c 'import certifi, yt_dlp; from pathlib import Path; assert Path(certifi.where()).is_file()'
+          grep -n 'bootstrap\|requirements\|include_exts\|res_xml\|permissions' buildozer.spec
       - name: Build APK
         id: android_build
         run: |
@@ -106,9 +102,42 @@ jobs:
           printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$sdkmanager" | sudo tee "$ANDROID_HOME/tools/bin/sdkmanager" >/tmp/sdkmanager-wrapper.txt
           sudo chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
           "$ANDROID_HOME/tools/bin/sdkmanager" --version
-          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.commit = 58d21141f17c889bf8585f5665921d72028f8831" buildozer.spec
+          p4a_dir="$RUNNER_TEMP/p4a"
+          git clone --quiet https://github.com/kivy/python-for-android.git "$p4a_dir"
+          git -C "$p4a_dir" checkout --quiet 58d21141f17c889bf8585f5665921d72028f8831
+          template="$p4a_dir/pythonforandroid/bootstraps/webview/build/templates/AndroidManifest.tmpl.xml"
+          sed -i 's|android:usesCleartextTraffic="true"|android:networkSecurityConfig="@xml/network_security_config"|' "$template"
+          grep -c 'networkSecurityConfig="@xml/network_security_config"' "$template"
+          ! grep -q 'usesCleartextTraffic' "$template"
+          sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.source_dir = $p4a_dir" buildozer.spec
           buildozer android debug
           ls -l bin/
+      - name: Check the manifest and contents the build produced
+        run: |
+          set -euo pipefail
+          apk=$(ls bin/*.apk | head -1)
+          aapt2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          test -x "$aapt2"
+          "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" > /tmp/manifest-tree.txt
+          grep -nE 'networkSecurityConfig|usesCleartextTraffic|versionName|compileSdkVersion' /tmp/manifest-tree.txt | head -20
+          grep -q 'networkSecurityConfig' /tmp/manifest-tree.txt
+          if grep -q 'usesCleartextTraffic' /tmp/manifest-tree.txt; then
+            echo "ERROR: blanket cleartext traffic is still set in the manifest"
+            exit 1
+          fi
+          python - <<'PY'
+          import glob, zipfile
+          apk = glob.glob("bin/*.apk")[0]
+          with zipfile.ZipFile(apk) as archive:
+              names = archive.namelist()
+              libs = sorted(n for n in names if n.startswith("lib/"))
+              print("libs:", libs)
+              bad = [n for n in libs if "SDL" in n or "kivy" in n]
+              assert not bad, "SDL or Kivy libraries are still in the APK: %r" % (bad,)
+              assert any("network_security_config" in n for n in names), "network security config missing from the APK"
+              assert any(n.endswith("index.html") for n in names), "index.html missing from the APK"
+          print("APK CHECKS PASS")
+          PY
       - name: Slim, align and re-sign the APK
         run: |
           set -euo pipefail
