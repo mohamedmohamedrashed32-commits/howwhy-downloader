@@ -57,6 +57,28 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           python tests/test_v2.py
           python tests/test_cookies.py
+      - name: Report what the pinned yt-dlp returns for YouTube
+        continue-on-error: true
+        run: |
+          python - <<'PY'
+          import json, yt_dlp
+          opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+          for label, url in (("shorts", "https://www.youtube.com/shorts/dQw4w9WgXcQ"),
+                             ("normal", "https://www.youtube.com/watch?v=aqz-KE-bpKQ")):
+              try:
+                  with yt_dlp.YoutubeDL(opts) as ydl:
+                      info = ydl.extract_info(url, download=False)
+              except Exception as error:
+                  print("PROBE", label, "failed:", str(error)[:120])
+                  continue
+              formats = info.get("formats") or []
+              video = [f for f in formats if f.get("vcodec") not in (None, "none") and f.get("filesize")]
+              print("PROBE", label, "yt-dlp", yt_dlp.version.__version__, "formats", len(formats),
+                    "video_with_size", len(video),
+                    "heights", sorted({f.get("height") for f in video if f.get("height")}))
+              if not video:
+                  print("WARNING: no video formats with a size; the app will show audio only")
+          PY
       - name: Bridge test in a real browser
         run: |
           python -m pip install playwright
