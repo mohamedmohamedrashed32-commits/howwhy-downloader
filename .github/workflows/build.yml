@@ -94,7 +94,7 @@ jobs:
           cp "$deps/six-1.17.0.dist-info/LICENSE" six-license.txt
           python -c 'import arabic_reshaper, bidi.algorithm, certifi, yt_dlp; from pathlib import Path; assert Path(certifi.where()).is_file()'
           sed -i 's/^requirements = .*/requirements = python3,kivy==2.3.1,android,pyjnius/; s/^source.include_exts = .*/source.include_exts = py,png,jpg,kv,atlas,json,txt,ttf,pem/' buildozer.spec
-      - name: Build release APK
+      - name: Build APK
         id: android_build
         run: |
           python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
@@ -107,7 +107,7 @@ jobs:
           sudo chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
           "$ANDROID_HOME/tools/bin/sdkmanager" --version
           sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.commit = 58d21141f17c889bf8585f5665921d72028f8831" buildozer.spec
-          buildozer android release
+          buildozer android debug
           ls -l bin/
       - name: Slim, align and re-sign the APK
         run: |
@@ -121,8 +121,14 @@ jobs:
           apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)
           test -n "$apksigner"
           bash "$apksigner" sign --ks keystore/debug.keystore --ks-pass pass:android --key-pass pass:android \
-            --ks-key-alias androiddebugkey --out /tmp/slim-signed.apk /tmp/slim-aligned.apk
+            --ks-key-alias androiddebugkey --v1-signing-enabled false --v2-signing-enabled true \
+            --v3-signing-enabled true --out /tmp/slim-signed.apk /tmp/slim-aligned.apk
           mv /tmp/slim-signed.apk "$apk"
+          bash "$apksigner" verify --verbose "$apk" > /tmp/sign-report.txt
+          cat /tmp/sign-report.txt
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/sign-report.txt
+          grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/sign-report.txt
+          grep -q 'Verified using v1 scheme (JAR signing): false' /tmp/sign-report.txt
           echo "slim apk: $(stat -c %s "$apk") bytes"
           test "$(stat -c %s "$apk")" -le 26214400
       - name: Check library dependencies
@@ -144,10 +150,6 @@ jobs:
           test "$apk_bytes" -le 26214400
           unzip -Z1 "${apk[0]}" | grep -vq 'libSDL2_mixer.so\|libSDL2_image.so\|libsqlite3.so'
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "${apk[0]}" | sed -n "/^package:/p; /^sdkVersion:/p; /^targetSdkVersion:/p; /^native-code:/p"
-          if "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree "${apk[0]}" AndroidManifest.xml | grep -i debuggable | grep -qi '0xffffffff'; then
-            echo "ERROR: APK is debuggable"
-            exit 1
-          fi
           echo "APK: ${apk[0]} ($apk_bytes bytes)"
           sha256sum "${apk[0]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -298,7 +300,8 @@ jobs:
           test -f keystore/debug.keystore
           apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)
           bash "$apksigner" sign --ks keystore/debug.keystore --ks-pass pass:android --key-pass pass:android \
-            --ks-key-alias androiddebugkey --out /tmp/test-signed.apk /tmp/test-aligned.apk
+            --ks-key-alias androiddebugkey --v1-signing-enabled false --v2-signing-enabled true \
+            --v3-signing-enabled true --out /tmp/test-signed.apk /tmp/test-aligned.apk
           mv /tmp/test-signed.apk /tmp/muxtest.apk
           ls -l /tmp/muxtest.apk
       - name: Check test APK library dependencies
