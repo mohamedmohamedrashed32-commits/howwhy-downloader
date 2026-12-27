@@ -126,9 +126,9 @@ jobs:
           mv /tmp/slim-signed.apk "$apk"
           bash "$apksigner" verify --verbose "$apk" > /tmp/sign-report.txt
           cat /tmp/sign-report.txt
-          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/sign-report.txt
           grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/sign-report.txt
-          grep -q 'Verified using v1 scheme (JAR signing): false' /tmp/sign-report.txt
+          grep -q 'Number of signers: 1' /tmp/sign-report.txt
+          ! grep -q 'DOES NOT VERIFY' /tmp/sign-report.txt
           echo "slim apk: $(stat -c %s "$apk") bytes"
           test "$(stat -c %s "$apk")" -le 26214400
       - name: Check library dependencies
