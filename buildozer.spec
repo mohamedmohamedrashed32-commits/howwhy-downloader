@@ -7,6 +7,7 @@ source.include_exts = py,html,css,js,json,txt,ttf,xml
 version = 2.0
 requirements = python3,sqlite3,android,pyjnius
 p4a.bootstrap = webview
+p4a.port = 5391
 android.permissions = INTERNET,ACCESS_NETWORK_STATE
 android.api = 34
 android.numeric_version = 2000000
