@@ -66,7 +66,11 @@ jobs:
               assert any(n.endswith("_load.html") for n in names), "webview loading page is missing"
               assets = sorted(n for n in names if n.startswith("assets/"))
               print("assets sample:", assets[:8])
-              assert any(n.endswith("main.pyc") or n == "assets/main.py" for n in names), "app entry point is missing"
+              import io, tarfile
+              with tarfile.open(fileobj=io.BytesIO(z.read("assets/private.tar"))) as tar:
+                  packed = tar.getnames()
+              print("private.tar sample:", packed[:8])
+              assert any(n.lstrip("./") == "main.py" for n in packed), "app entry point is missing"
           print("APK CHECKS PASS")
           PY
       - name: Bridge test in a real browser
