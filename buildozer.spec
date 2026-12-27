@@ -5,7 +5,7 @@ package.domain = com.howandwhy
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json,txt,ttf
 source.exclude_dirs = bin,.buildozer,.github,.git,__pycache__,tools,tests,keystore
-version = 1.3
+version = 1.4
 requirements = python3,kivy==2.3.1,yt-dlp==2026.12.12,certifi,android,pyjnius,arabic-reshaper==3.0.0,python-bidi==0.4.2,six
 orientation = portrait
 fullscreen = 0
