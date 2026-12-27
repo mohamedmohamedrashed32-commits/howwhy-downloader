@@ -44,6 +44,7 @@ jobs:
       - name: Build the smoke APK
         run: |
           set -euo pipefail
+          p4a_dir="$HOME/p4a-patched"
           app="$RUNNER_TEMP/nazelsmoke"
           mkdir -p "$app"
           cp smoke/main.py smoke/buildozer.spec "$app"/
