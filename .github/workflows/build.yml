@@ -143,10 +143,15 @@ jobs:
           if grep -q 'usesCleartextTraffic' "$template"; then echo "ERROR: cleartext patch did not apply"; exit 1; fi
           sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True" buildozer.spec
           if ! buildozer android debug > /tmp/buildozer.log 2>&1; then
-            echo "==== buildozer failed ===="
-            tail -40 /tmp/buildozer.log
-            echo "==== the lines that matter ===="
-            grep -nE 'ERROR|Error|error:|Traceback|Exception|FAILED|not found|No such|Cannot' /tmp/buildozer.log | tail -30 || true
+            {
+              echo "### buildozer failed"
+              echo '```'
+              grep -nE 'ERROR|Error|error:|Traceback|Exception|FAILED|not found|No such|Cannot|error;' /tmp/buildozer.log | tail -25 || true
+              echo '--- tail ---'
+              tail -35 /tmp/buildozer.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            tail -25 /tmp/buildozer.log
             exit 1
           fi
           tail -20 /tmp/buildozer.log
