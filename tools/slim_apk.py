@@ -10,13 +10,12 @@ import sys
 import zipfile
 from pathlib import Path
 
-# Only libraries nothing else links against may go. libpython3.14.so and
-# libpythonbin.so both have DT_NEEDED on libsqlite3.so, so removing it breaks
-# loading libpython itself. SDL2_mixer is only reached for audio playback, which
-# this app never does. SDL2_image stays: Kivy's window and image providers touch
-# it during startup. tools/check_elf_deps.py proves every remaining library's
-# DT_NEEDED is satisfied.
-DROPPED_LIBS = ("libSDL2_mixer.so",)
+# The webview build ships no SDL and no Kivy libraries at all, so nothing is
+# dropped here any more. The rewrite still matters: it strips the stale
+# META-INF signature files so the APK can be aligned and re-signed in one pass.
+# Never add a library another bundled library links against; tools/check_elf_deps.py
+# proves every remaining library's DT_NEEDED is satisfied.
+DROPPED_LIBS = ()
 # Any signature left by an earlier signing pass would be stale after the rewrite.
 STALE_SIGNATURE = re.compile(r"^META-INF/(?:MANIFEST\.MF|.*\.(?:SF|RSA|DSA|EC))$")
 LIMIT = 26_214_400
