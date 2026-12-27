@@ -1,0 +1,845 @@
+"""How & Why Downloader - Android app (python-for-android webview bootstrap).
+
+The UI is an HTML page served by a stdlib HTTP server on 127.0.0.1:5000; the
+Android WebView loads it. The page talks to Python with fetch() and Python
+pushes state back through a long-poll that answers the moment state changes.
+Worker threads never touch the page: they publish state and bump a counter,
+and the long-poll drains it.
+
+The port is bound before anything heavy is imported, so the WebView loader
+never stalls waiting for yt-dlp.
+"""
+import json
+import logging
+import mimetypes
+import os
+import secrets
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+
+# p4a's webview bootstrap blacklists wsgiref, so the local server is http.server
+# on top of socketserver. Both are imported by name here: if either is missing
+# from the build, this module fails at import instead of on the phone.
+import http.server  # noqa: F401
+import socketserver  # noqa: F401
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOADER_PORT = 5000  # the port p4a's WebViewLoader pings
+TOKEN = secrets.token_urlsafe(24)  # loopback is not private to this app
+APP_DIR = Path(__file__).resolve().parent
+WEB_DIR = APP_DIR / "web" if (APP_DIR / "web" / "index.html").is_file() else APP_DIR
+IS_ANDROID = bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
+platform = "android" if IS_ANDROID else "linux"
+
+media_log = logging.getLogger("nazel.yt_dlp")
+media_log.setLevel(logging.WARNING)
+
+
+def ar(text):
+    """Arabic needs no reshaping here: the WebView shapes and orders it."""
+    return text
+
+
+# ---------- shared state ----------
+STATE = {
+    "busy": False,
+    "status": "",
+    "progress": 0.0,
+    "title": "",
+    "url": "",
+    "rows": [],
+    "selected": -1,
+    "scanned_url": "",
+    "cookie_count": 0,
+    "cookie_status": "",
+}
+COND = threading.Condition()
+VERSION = 0
+
+
+def bump():
+    global VERSION
+    with COND:
+        VERSION += 1
+        COND.notify_all()
+
+
+def snapshot():
+    with COND:
+        data = dict(STATE)
+        data["version"] = VERSION
+    return data
+
+
+def set_state(**changes):
+    with COND:
+        STATE.update(changes)
+    bump()
+
+
+def say(text):
+    set_state(status=text)
+
+
+def set_progress(value):
+    set_state(progress=float(value))
+
+
+# ---------- logging ----------
+def log_line(text):
+    """A startup or bind failure must be visible, not silent."""
+    try:
+        sys.stderr.write(text.rstrip() + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+    try:
+        from jnius import autoclass
+
+        autoclass("android.util.Log").e("HowWhyDownloader", text)
+    except Exception:
+        pass
+    try:
+        folder = app_files_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "startup.txt").open("a", encoding="utf-8") as handle:
+            handle.write(text.rstrip() + "\n")
+    except Exception:
+        pass
+
+
+# ---------- crash reporting ----------
+def write_crash(text):
+    """Save a traceback where the user can find it, next to the downloads.
+
+    Two destinations, tried independently: the app files directory first, then a
+    MediaStore copy under Download/HowWhyDownloader. A failure in either one never
+    skips the other.
+    """
+    payload = text[-8000:]
+    try:
+        folder = app_files_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "crash.txt").write_text(payload, encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        staging = Path(tempfile.mkdtemp(dir=stage_dir())) / "crash.txt"
+        staging.write_text(payload, encoding="utf-8")
+        publish_download(staging)
+    except Exception:
+        pass
+
+
+def report_crash(text):
+    write_crash(text)
+    try:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def excepthook(kind, value, tb):
+    report_crash("".join(traceback.format_exception(kind, value, tb)))
+    sys.__excepthook__(kind, value, tb)
+
+
+def human_size(num):
+    if not num:
+        return "الحجم غير معروف"
+    size = float(num)
+    for unit in ("بايت", "ك.بايت", "م.بايت", "ج.بايت"):
+        if size < 1024:
+            return "%.1f %s" % (size, unit)
+        size /= 1024
+    return "%.1f ت.بايت" % size
+
+
+def app_files_dir():
+    """Where the app keeps cookies and staging files.
+
+    On Android that is the app's private files directory. Anywhere else (Termux,
+    a desktop run) it is ~/.howwhy-downloader, so nothing lands loose in $HOME.
+    """
+    if platform == "android":
+        try:
+            from android.storage import app_storage_path
+
+            return Path(app_storage_path())
+        except Exception:
+            pass
+    override = os.environ.get("HOWWHY_HOME")
+    return Path(override) if override else Path.home() / ".howwhy-downloader"
+
+
+def stage_dir():
+    """Work inside the app's own files directory so a long download survives."""
+    folder = app_files_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return folder
+
+
+MERGE_VIDEO_MIME = "video/avc"
+MERGE_AUDIO_MIME = "audio/mp4a-latm"
+MAX_SAMPLE_BYTES = 16 * 1024 * 1024
+SYNC_TOLERANCE_US = 250000
+
+
+def mux_mp4_android(video, audio, output):
+    """Remux H.264 video and AAC audio into one MP4 without decoding anything."""
+    from jnius import autoclass
+
+    Extractor = autoclass("android.media.MediaExtractor")
+    Muxer = autoclass("android.media.MediaMuxer")
+    MuxerFormat = autoclass("android.media.MediaMuxer$OutputFormat")
+    BufferInfo = autoclass("android.media.MediaCodec$BufferInfo")
+    Codec = autoclass("android.media.MediaCodec")
+    ByteBuffer = autoclass("java.nio.ByteBuffer")
+    expected = ((video, MERGE_VIDEO_MIME), (audio, MERGE_AUDIO_MIME))
+    opened = []
+    tracks = []
+    muxer = None
+    try:
+        for filename, mime in expected:
+            extractor = Extractor()
+            opened.append(extractor)
+            extractor.setDataSource(str(filename))
+            index = next((i for i in range(extractor.getTrackCount())
+                          if extractor.getTrackFormat(i).getString("mime") == mime), None)
+            if index is None:
+                raise OSError(ar("الملف مفيهوش تراك متوافق للدمج"))
+            track_format = extractor.getTrackFormat(index)
+            extractor.selectTrack(index)
+            first = extractor.getSampleTime()
+            if extractor.getSampleSize() <= 0 or first < 0:
+                raise OSError(ar("التراك مفيهوش عينات صالحة"))
+            hint = 0
+            if track_format.containsKey("max-input-size"):
+                hint = track_format.getInteger("max-input-size")
+            tracks.append((extractor, track_format, mime, first, hint))
+
+        capacity = max(1024 * 1024, max(track[4] for track in tracks))
+        capacity = min(MAX_SAMPLE_BYTES, capacity)
+        muxer = Muxer(str(output), MuxerFormat.MUXER_OUTPUT_MPEG_4)
+        rotation = next((track[1].getInteger("rotation-degrees") for track in tracks
+                         if track[2] == MERGE_VIDEO_MIME and track[1].containsKey("rotation-degrees")), 0)
+        if rotation in (90, 180, 270):
+            muxer.setOrientationHint(rotation)
+        active = [(track[0], muxer.addTrack(track[1]), track[2]) for track in tracks]
+        muxer.start()
+
+        buffer = ByteBuffer.allocateDirect(capacity)
+        sample = BufferInfo()
+        counts = {index: 0 for _, index, _ in active}
+        while active:
+            position = min(range(len(active)), key=lambda k: active[k][0].getSampleTime())
+            extractor, index, mime = active[position]
+            pts = extractor.getSampleTime()
+            size = extractor.getSampleSize()
+            if pts < 0 or size < 0:
+                active.pop(position)
+                continue
+            flags = extractor.getSampleFlags()
+            if flags & (Extractor.SAMPLE_FLAG_ENCRYPTED | Extractor.SAMPLE_FLAG_PARTIAL_FRAME):
+                raise OSError(ar("الملف فيه عينات مش مدعومة"))
+            if size > MAX_SAMPLE_BYTES:
+                raise OSError(ar("فيه عينة فيديو كبيرة جدا على الدمج"))
+            if size > capacity:
+                capacity = min(MAX_SAMPLE_BYTES, 1 << (size - 1).bit_length())
+                buffer = ByteBuffer.allocateDirect(capacity)
+            buffer.clear()
+            if extractor.readSampleData(buffer, 0) != size:
+                raise OSError(ar("مقدرتش أقرا عينة كاملة من الملف"))
+            if size:
+                sync = Codec.BUFFER_FLAG_KEY_FRAME if flags & Extractor.SAMPLE_FLAG_SYNC else 0
+                if mime == MERGE_VIDEO_MIME and counts[index] == 0 and not sync:
+                    raise OSError(ar("أول فريم فيديو مش key frame"))
+                sample.set(0, size, pts, sync)
+                muxer.writeSampleData(index, buffer, sample)
+                counts[index] += 1
+            if not extractor.advance():
+                active.pop(position)
+        if not all(counts.values()):
+            raise OSError(ar("الدمج مطلعش صوت وفيديو"))
+        muxer.stop()
+        muxer.release()
+        muxer = None
+    finally:
+        for item in opened + ([muxer] if muxer is not None else []):
+            try:
+                item.release()
+            except Exception:
+                pass
+
+    if not Path(output).is_file() or Path(output).stat().st_size == 0:
+        raise OSError(ar("الملف المدموج فاضي"))
+    verify_merged_mp4(output, expected)
+
+
+def verify_merged_mp4(path, expected):
+    """Prove the merged file has both tracks, real samples and aligned starts."""
+    from jnius import autoclass
+
+    Extractor = autoclass("android.media.MediaExtractor")
+    check = Extractor()
+    firsts = {}
+    try:
+        check.setDataSource(str(path))
+        for _, mime in expected:
+            index = next((i for i in range(check.getTrackCount())
+                          if check.getTrackFormat(i).getString("mime") == mime), None)
+            if index is None:
+                raise OSError(ar("الملف المدموج ناقص تراك"))
+            check.selectTrack(index)
+            first = check.getSampleTime()
+            if first < 0 or check.getSampleSize() <= 0:
+                raise OSError(ar("التراك المدموج فاضي"))
+            firsts[mime] = first
+            check.unselectTrack(index)
+            check.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
+    finally:
+        check.release()
+    drift = abs(firsts[MERGE_VIDEO_MIME] - firsts[MERGE_AUDIO_MIME])
+    if drift > SYNC_TOLERANCE_US:
+        raise OSError(ar("الصوت والفيديو مش متزامنين في الملف المدموج"))
+
+
+def compatible_merge_audio(formats):
+    def bitrate(fmt):
+        return fmt.get("abr") or fmt.get("tbr") or 0
+
+    candidates = [fmt for fmt in formats
+                  if fmt.get("format_id") and fmt.get("vcodec") == "none"
+                  and fmt.get("ext") == "m4a" and not fmt.get("has_drm")
+                  and (fmt.get("acodec") or "").lower().startswith(("mp4a.40.", "aac"))]
+    return max(candidates, key=lambda f: (bitrate(f), f.get("asr") or 0), default=None)
+
+
+MEDIA_MIME = {
+    ".mp4": "video/mp4",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".opus": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".aac": "audio/aac",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".mov": "video/quicktime",
+}
+
+
+def build_rows(formats, allow_merge):
+    """List the qualities we can actually finish on this device."""
+    rows = []
+    audio = compatible_merge_audio(formats) if allow_merge else None
+    for fmt in formats:
+        size = fmt.get("filesize") or fmt.get("filesize_approx")
+        ext = (fmt.get("ext") or "").lower()
+        vcodec = fmt.get("vcodec")
+        acodec = fmt.get("acodec")
+        if (vcodec == "none" and acodec == "none") or ext in {"", "mhtml", "jpg", "png"}:
+            continue
+        if not fmt.get("format_id") or fmt.get("has_drm"):
+            continue
+        audio_ext = ext in {"m4a", "mp3", "opus", "aac", "wav", "flac", "ogg", "oga"}
+        if vcodec is None and acodec is None and ext in {
+                "mp4", "webm", "mkv", "mov", "m4a", "mp3", "opus", "ogg", "oga",
+                "aac", "wav", "flac"}:
+            # A direct media link has no streams to choose between, but it is a
+            # real file: offer it as a single row instead of hiding it.
+            kind = "audio" if audio_ext else "video"
+            short = ar("صوت") if audio_ext else ar("فيديو")
+            label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
+            rows.append({"id": fmt["format_id"], "label": label, "short": short,
+                         "size": size or 0, "kind": kind, "audio_id": None})
+            continue
+        if vcodec == "none" or (vcodec is None and audio_ext):
+            kind = "audio"
+            short = ar("صوت")
+            if fmt.get("abr"):
+                short = f"{fmt['abr']} kbps  {short}"
+        else:
+            kind = "video"
+            if acodec == "none":
+                # Video without sound is only offered when we can merge a track into it.
+                if (not audio or ext != "mp4" or not vcodec
+                        or not vcodec.lower().startswith(("avc1", "avc3", "h264"))):
+                    continue
+                kind = "merge"
+                size = (size or 0) + (audio.get("filesize") or audio.get("filesize_approx") or 0)
+                short = ar("مع دمج الصوت")
+            elif not acodec:
+                continue
+            else:
+                short = ar("مع صوت")
+            if fmt.get("height"):
+                short = f"{fmt['height']}p  {short}"
+        label = f"{short}  ·  {ext.upper()}  ·  {ar(human_size(size))}"
+        rows.append({"id": fmt["format_id"], "label": label, "short": short, "size": size or 0,
+                     "kind": kind, "audio_id": audio["format_id"] if kind == "merge" else None})
+    rows.sort(key=lambda r: (r["kind"] == "audio", -r["size"]))
+    return rows
+
+
+def count_cookie_lines(text):
+    """Count Netscape cookie rows in a cookies.txt body."""
+    count = 0
+    for line in (text or "").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line.split("\t")) >= 6:
+            count += 1
+    return count
+
+
+
+def download_target():
+    """The folder a finished download goes to when there is no MediaStore.
+
+    Termux gives ~/storage/downloads once the user has run termux-setup-storage;
+    otherwise fall back to ~/Downloads. The app's own subfolder is created inside.
+    """
+    shared = Path.home() / "storage" / "downloads"
+    base = shared if shared.is_dir() else Path.home() / "Downloads"
+    folder = base / "HowWhyDownloader"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def publish_download(source):
+    if platform != "android":
+        folder = download_target()
+        candidate = folder / source.name
+        n = 2
+        while candidate.exists():
+            candidate = folder / f"{source.stem} ({n}){source.suffix}"
+            n += 1
+        shutil.move(source, candidate)
+        return "Downloads/HowWhyDownloader"
+
+    # Downloads added by this app do not require broad storage permission on Android 11+.
+    from jnius import autoclass
+
+    activity = autoclass("org.kivy.android.PythonActivity").mActivity
+    resolver = activity.getContentResolver()
+    values = autoclass("android.content.ContentValues")()
+    Downloads = autoclass("android.provider.MediaStore$Downloads")
+    values.put("_display_name", source.name)
+    values.put("mime_type", MEDIA_MIME.get(source.suffix.lower())
+                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
+    values.put("relative_path", "Download/HowWhyDownloader/")
+    values.put("is_pending", "1")
+    uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
+    if uri is None:
+        raise OSError("Android could not create a file in Downloads")
+    try:
+        descriptor = resolver.openFileDescriptor(uri, "w")
+        if descriptor is None:
+            raise OSError("Android could not open the Downloads file")
+        with os.fdopen(descriptor.detachFd(), "wb") as output, source.open("rb") as input_file:
+            shutil.copyfileobj(input_file, output)
+        values.clear()
+        values.put("is_pending", "0")
+        if resolver.update(uri, values, None, None) != 1:
+            raise OSError("Android could not finish publishing the download")
+    except Exception:
+        resolver.delete(uri, None, None)
+        raise
+    return "Downloads/HowWhyDownloader"
+
+
+
+
+# ---------- cookies ----------
+def cookie_path():
+    return app_files_dir() / "cookies.txt"
+
+
+def refresh_cookie_status():
+    try:
+        text = cookie_path().read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        text = ""
+    count = count_cookie_lines(text)
+    status = (ar("كوكيز محفوظة: ") + str(count)) if count else ar("مفيش كوكيز")
+    set_state(cookie_count=count, cookie_status=status)
+    return count
+
+
+def save_cookies(text):
+    """Store a cookies.txt body. The page posts text, never a file path."""
+    if count_cookie_lines(text or "") <= 0:
+        say(ar("مفيش كوكيز صالحة في النص"))
+        return False
+    path = cookie_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        say(ar("مش قادر أحفظ الكوكيز"))
+        return False
+    refresh_cookie_status()
+    say(ar("الكوكيز اتسجلت، جرب تاني"))
+    return True
+
+
+def clear_cookies():
+    try:
+        cookie_path().unlink()
+    except OSError:
+        pass
+    refresh_cookie_status()
+    say(ar("الكوكيز اتمسحت"))
+    return True
+
+
+def ydl_options(**extra):
+    opts = {
+        "noplaylist": True,
+        "quiet": True,
+        "logger": media_log,
+        "plugin_dirs": [],
+        "no_warnings": True,
+        "windowsfilenames": True,
+    }
+    cookie = cookie_path()
+    if STATE["cookie_count"] and cookie.is_file():
+        opts["cookiefile"] = str(cookie)
+    opts.update(extra)
+    return opts
+
+
+# ---------- actions ----------
+def start_scan(url):
+    url = (url or "").strip()
+    if STATE["busy"]:
+        return False
+    if not url.startswith(("http://", "https://")):
+        say(ar("رابط غير صحيح"))
+        return False
+    set_state(busy=True, status=ar("بيفحص الجودات..."), progress=0.0,
+              rows=[], selected=-1, scanned_url="", title="", url=url)
+    threading.Thread(target=_scan, args=(url,), daemon=True).start()
+    return True
+
+
+def _scan(url):
+    try:
+        import yt_dlp
+
+        with yt_dlp.YoutubeDL(ydl_options(skip_download=True)) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as error:
+        set_state(busy=False)
+        if any(site in url.lower() for site in ("instagram.com", "facebook.com", "fb.watch")):
+            say(ar("الموقع ده غالبا محتاج كوكيز. افتح كوكيز والصق الملف وجرب تاني"))
+        else:
+            say(ar("فشل الفحص: ") + str(error)[:70])
+        return
+    rows = build_rows(info.get("formats") or [], IS_ANDROID)
+    title = str(info.get("title") or "")[:60]
+    set_state(busy=False, rows=rows, selected=0 if rows else -1,
+              scanned_url=url, title=title)
+    say((ar("العنوان: ") + title[:40]) if rows else ar("مفيش جودات اتلاقت"))
+
+
+def select_row(index):
+    rows = STATE["rows"]
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        return False
+    if 0 <= index < len(rows):
+        set_state(selected=index, status=rows[index]["short"])
+        return True
+    return False
+
+
+def start_download(index):
+    if STATE["busy"]:
+        return False
+    rows = STATE["rows"]
+    if not rows:
+        say(ar("اعمل فحص الاول"))
+        return False
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        index = STATE["selected"]
+    if index < 0 or index >= len(rows):
+        say(ar("اختار جودة الاول"))
+        return False
+    url = STATE["url"]
+    if STATE["scanned_url"] != url:
+        say(ar("افحص الرابط الجديد الاول"))
+        return False
+    set_state(busy=True, selected=index, progress=0.0, status=ar("بيتحمل..."))
+    threading.Thread(target=_download, args=(url, rows[index]), daemon=True).start()
+    return True
+
+
+def _download_one(url, format_id, folder, suffix, lo, hi):
+    import yt_dlp
+
+    folder.mkdir()
+    opts = ydl_options(
+        outtmpl=str(folder / ("%(title).70s [%(id)s] (" + suffix + ").%(ext)s")),
+        format=lambda ctx: (fmt for fmt in ctx.get("formats", []) if fmt.get("format_id") == format_id),
+        progress_hooks=[lambda data: _hook(data, lo, hi)],
+    )
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        result = ydl.download([url])
+    outputs = [p for p in folder.iterdir() if p.is_file() and p.stat().st_size > 0
+               and p.suffix not in {".part", ".ytdl", ".tmp"}]
+    if result != 0 or len(outputs) != 1:
+        raise OSError("No complete media file was downloaded")
+    return outputs[0]
+
+
+def _download(url, chosen):
+    try:
+        with tempfile.TemporaryDirectory(dir=stage_dir()) as staging:
+            root = Path(staging)
+            if chosen["kind"] == "merge":
+                video = _download_one(url, chosen["id"], root / "video", "فيديو", 0, 65)
+                audio = _download_one(url, chosen["audio_id"], root / "audio", "صوت", 65, 85)
+                say(ar("بيدمج الفيديو والصوت..."))
+                output = root / (video.stem.replace(" (فيديو)", "") + ".mp4")
+                mux_mp4_android(video, audio, output)
+            else:
+                suffix = "صوت" if chosen["kind"] == "audio" else "فيديو"
+                output = _download_one(url, chosen["id"], root / "media", suffix, 0, 92)
+            set_progress(95)
+            target = publish_download(output)
+        set_progress(100)
+        say(ar("تم التحميل في: ") + str(target))
+    except Exception as error:
+        set_progress(0)
+        say(ar("فشل التحميل: ") + str(error)[:70])
+    finally:
+        set_state(busy=False)
+
+
+def _hook(data, lo, hi):
+    if data.get("status") == "downloading":
+        total = data.get("total_bytes") or data.get("total_bytes_estimate")
+        done = data.get("downloaded_bytes", 0)
+        if total:
+            set_progress(lo + min(1.0, done / total) * (hi - lo))
+    elif data.get("status") == "finished":
+        set_progress(hi)
+
+
+# ---------- HTTP layer ----------
+STATIC = {"Cairo-Regular.ttf", "Cairo-Bold.ttf", "index.html"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "HowWhyDownloader/2.0"
+    protocol_version = "HTTP/1.1"
+
+    def _send(self, code, body, ctype):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _authorised(self):
+        """Loopback is shared with every other app on the phone, so prove the caller."""
+        if self.headers.get("X-HowWhy-Token") == TOKEN:
+            return True
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        return ("t=" + TOKEN) in query.split("&")
+
+    def _json(self, payload, code=200):
+        self._send(code, json.dumps(payload), "application/json")
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            return json.loads(raw or b"{}")
+        except Exception:
+            return {}
+
+    def do_GET(self):
+        if not self._authorised():
+            return self._send(403, "forbidden", "text/plain; charset=utf-8")
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            try:
+                page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+                page = page.replace("__TOKEN__", TOKEN)
+            except OSError as error:
+                return self._send(500, "index.html missing: %s" % error, "text/plain; charset=utf-8")
+            return self._send(200, page, "text/html; charset=utf-8")
+        if path.startswith("/static/"):
+            name = path[len("/static/"):]
+            if name not in STATIC:
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            try:
+                data = (WEB_DIR / name).read_bytes()
+            except OSError:
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            return self._send(200, data, ctype)
+        if path == "/api/state":
+            return self._json(snapshot())
+        if path == "/api/wait":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            since, timeout = 0, 20.0
+            for part in query.split("&"):
+                if part.startswith("since="):
+                    try:
+                        since = int(part[6:])
+                    except ValueError:
+                        since = 0
+                elif part.startswith("timeout="):
+                    try:
+                        timeout = min(30.0, max(1.0, float(part[8:])))
+                    except ValueError:
+                        pass
+            deadline = time.time() + timeout
+            with COND:
+                while VERSION <= since and time.time() < deadline:
+                    COND.wait(min(0.25, max(0.01, deadline - time.time())))
+            return self._json(snapshot())
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        if not self._authorised():
+            return self._send(403, "forbidden", "text/plain; charset=utf-8")
+        path = self.path.split("?", 1)[0]
+        payload = self._body()
+        if path == "/api/scan":
+            return self._json({"accepted": start_scan(payload.get("url", ""))})
+        if path == "/api/select":
+            return self._json({"selected": select_row(payload.get("index", -1))})
+        if path == "/api/download":
+            return self._json({"accepted": start_download(payload.get("index", -1))})
+        if path == "/api/cookies":
+            return self._json({"saved": save_cookies(payload.get("text") or "")})
+        if path == "/api/cookies/clear":
+            return self._json({"cleared": clear_cookies()})
+        if path == "/api/js-error":
+            detail = "JavaScript error in the page\n%s\n%s:%s\n%s" % (
+                payload.get("message"), payload.get("source"), payload.get("line"),
+                payload.get("stack"))
+            report_crash(detail)
+            return self._json({"logged": True})
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def log_message(self, *args):
+        pass
+
+
+def preload():
+    """Import yt-dlp off the request path so the first scan is not slow."""
+    try:
+        import yt_dlp  # noqa: F401
+    except Exception as error:
+        report_crash("yt-dlp failed to import: %r\n" % (error,))
+
+
+class OpenHandler(Handler):
+    """Only used on the fallback port, when the WebView handoff itself failed."""
+
+    def _authorised(self):
+        return True
+
+
+def start_servers():
+    """Bind one random port on IPv4 and IPv6 loopback; return (port, servers).
+
+    The loader pings "localhost" but loads "127.0.0.1", so both families have to
+    answer or the app can sit on the loading screen forever.
+    """
+    v4 = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = v4.server_address[1]
+    servers = [v4]
+    try:
+        class V6Server(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        servers.append(V6Server(("::1", port), Handler))
+    except OSError as error:
+        log_line("IPv6 loopback not bound: %r" % (error,))
+    for server in servers:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    return port, servers
+
+
+def show_in_webview(url):
+    """Hand the URL to the activity and send external links to the browser."""
+    try:
+        from jnius import autoclass
+
+        activity = autoclass("org.kivy.android.PythonActivity")
+        try:
+            activity.mOpenExternalLinksInBrowser = True
+        except Exception as error:
+            log_line("could not route external links to the browser: %r" % (error,))
+        activity.loadUrl(url)
+        return True
+    except Exception as error:
+        log_line("could not open the page in the WebView: %r" % (error,))
+        return False
+
+
+def main():
+    sys.excepthook = excepthook
+    try:
+        refresh_cookie_status()
+        port, _servers = start_servers()
+    except Exception:
+        detail = "could not start the local server:\n" + traceback.format_exc()
+        log_line(detail)
+        write_crash(detail)
+        raise
+    url = "http://127.0.0.1:%d/?t=%s" % (port, TOKEN)
+    log_line("howwhy serving on %s" % url)
+    try:
+        folder = app_files_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "url.txt").write_text(url + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    print(url, flush=True)
+    threading.Thread(target=preload, daemon=True).start()
+    if IS_ANDROID and not show_in_webview(url):
+        # Do not leave the phone on the spinner: serve the loader's own port so
+        # the bootstrap can still reach the page, and say so in the log.
+        try:
+            fallback = ThreadingHTTPServer(("127.0.0.1", LOADER_PORT), OpenHandler)
+            fallback.daemon_threads = True
+            threading.Thread(target=fallback.serve_forever, daemon=True).start()
+            log_line("WebView handoff failed; serving without a token on port %d" % LOADER_PORT)
+        except OSError as error:
+            log_line("fallback port %d also failed: %r" % (LOADER_PORT, error))
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    main()
