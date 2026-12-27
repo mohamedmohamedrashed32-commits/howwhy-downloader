@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import http.cookiejar
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -73,17 +74,32 @@ def get(path, token=True):
     return urllib.request.urlopen(request, timeout=10)
 
 
-with get("/") as response:
-    page = response.read().decode()
+with get("/", token=False) as response:
+    splash = response.read().decode()
 
-check("page is served", "فحص الجودات" in page and "Cairo-Regular.ttf" in page)
+check("an unauthenticated / is only the splash",
+      "بيبدأ" in splash and "فحص الجودات" not in splash)
+
+jar = http.cookiejar.CookieJar()
+browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+with browser.open(base + "/boot?t=" + main.TOKEN, timeout=10) as response:
+    page = response.read().decode()
+check("boot hands over the page", "فحص الجودات" in page and "Cairo-Regular.ttf" in page)
+check("boot set the cookie", any(c.name == main.COOKIE and c.value == main.TOKEN for c in jar))
+check("the token is injected into the page", main.TOKEN in page)
 try:
-    get("/", token=False)
+    get("/static/Cairo-Regular.ttf", token=False)
     refused = False
 except urllib.error.HTTPError as error:
     refused = error.code == 403
-check("a request without the token is refused", refused)
-check("the token is injected into the page", main.TOKEN in page)
+check("a static file without the cookie is refused", refused)
+try:
+    urllib.request.urlopen(urllib.request.Request(
+        base + "/api/state", headers={"Host": "evil.example"}), timeout=10)
+    host_refused = False
+except urllib.error.HTTPError as error:
+    host_refused = error.code == 403
+check("a foreign Host header is refused", host_refused)
 check("page carries the bridge", "/api/wait" in page and "/api/js-error" in page)
 
 check("cookies endpoint saves", post("/api/cookies", {"text": VALID}).get("saved") is True)
