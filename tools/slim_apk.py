@@ -9,11 +9,12 @@ import sys
 import zipfile
 from pathlib import Path
 
-# yt-dlp guards its sqlite3 import and we never hand it browser cookies, so the
-# SQLite library is dead weight. SDL2_image and SDL2_mixer are kept: they touch
-# Kivy's window and audio providers, and no Android device has proven that the
-# app starts without them.
-DROPPED_LIBS = ("libsqlite3.so",)
+# Only libraries nothing else links against may go. libpython3.14.so and
+# libpythonbin.so both have DT_NEEDED on libsqlite3.so, so removing it breaks
+# loading libpython itself. SDL2_image and SDL2_mixer are loaded dynamically by
+# SDL and are only reached for images and audio playback, which this app never
+# does; tools/check_elf_deps.py proves nothing depends on them.
+DROPPED_LIBS = ("libSDL2_image.so", "libSDL2_mixer.so")
 LIMIT = 26_214_400
 TARGET = 25_000_000
 
