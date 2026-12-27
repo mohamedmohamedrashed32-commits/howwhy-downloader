@@ -16,6 +16,7 @@ import os
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -318,6 +319,29 @@ def verify_merged_mp4(path, expected):
         raise OSError(ar("الصوت والفيديو مش متزامنين في الملف المدموج"))
 
 
+def merge_available():
+    """Merging needs Android's muxer, or ffmpeg when we are not on Android."""
+    if IS_ANDROID:
+        return True
+    return shutil.which("ffmpeg") is not None
+
+
+def merge_media(video, audio, output):
+    """Join a video-only stream and an audio-only stream into one file."""
+    if IS_ANDROID:
+        return mux_mp4_android(video, audio, output)
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise OSError(ar("محتاج ffmpeg عشان يدمج الصوت مع الفيديو"))
+    result = subprocess.run(
+        [ffmpeg, "-v", "error", "-y", "-i", str(video), "-i", str(audio),
+         "-c", "copy", "-movflags", "+faststart", str(output)],
+        capture_output=True, text=True)
+    if result.returncode != 0 or not Path(output).is_file() or Path(output).stat().st_size == 0:
+        raise OSError(ar("الدمج فشل: ") + (result.stderr or "")[:120])
+    return output
+
+
 def compatible_merge_audio(formats):
     def bitrate(fmt):
         return fmt.get("abr") or fmt.get("tbr") or 0
@@ -383,7 +407,8 @@ def build_rows(formats, allow_merge):
                         or not vcodec.lower().startswith(("avc1", "avc3", "h264"))):
                     continue
                 kind = "merge"
-                size = (size or 0) + (audio.get("filesize") or audio.get("filesize_approx") or 0)
+                if size:
+                    size += (audio.get("filesize") or audio.get("filesize_approx") or 0)
                 short = ar("مع دمج الصوت")
             elif not acodec:
                 continue
@@ -557,7 +582,7 @@ def _scan(url):
         else:
             say(ar("فشل الفحص: ") + str(error)[:70])
         return
-    rows = build_rows(info.get("formats") or [], IS_ANDROID)
+    rows = build_rows(info.get("formats") or [], merge_available())
     title = str(info.get("title") or "")[:60]
     set_state(busy=False, rows=rows, selected=0 if rows else -1,
               scanned_url=url, title=title)
@@ -626,7 +651,7 @@ def _download(url, chosen):
                 audio = _download_one(url, chosen["audio_id"], root / "audio", "صوت", 65, 85)
                 say(ar("بيدمج الفيديو والصوت..."))
                 output = root / (video.stem.replace(" (فيديو)", "") + ".mp4")
-                mux_mp4_android(video, audio, output)
+                merge_media(video, audio, output)
             else:
                 suffix = "صوت" if chosen["kind"] == "audio" else "فيديو"
                 output = _download_one(url, chosen["id"], root / "media", suffix, 0, 92)
