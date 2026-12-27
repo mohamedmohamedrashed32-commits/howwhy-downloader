@@ -5,6 +5,7 @@ Usage:
 
 The APK it writes is unsigned: the build aligns and signs it afterwards.
 """
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 # SDL and are only reached for images and audio playback, which this app never
 # does; tools/check_elf_deps.py proves nothing depends on them.
 DROPPED_LIBS = ("libSDL2_image.so", "libSDL2_mixer.so")
+# Any signature left by an earlier signing pass would be stale after the rewrite.
+STALE_SIGNATURE = re.compile(r"^META-INF/(?:MANIFEST\.MF|.*\.(?:SF|RSA|DSA|EC))$")
 LIMIT = 26_214_400
 TARGET = 25_000_000
 
@@ -25,6 +28,9 @@ def rewrite(source, target, arch):
         for item in src.infolist():
             name = item.filename
             if name in {f"lib/{arch}/{lib}" for lib in DROPPED_LIBS}:
+                removed.append(name)
+                continue
+            if STALE_SIGNATURE.match(name):
                 removed.append(name)
                 continue
             info = zipfile.ZipInfo(name, item.date_time)
