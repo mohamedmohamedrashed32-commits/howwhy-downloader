@@ -6,7 +6,9 @@ import logging
 import mimetypes
 import os
 import shutil
+import sys
 import tempfile
+import traceback
 import threading
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from kivy.properties import (
 )
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.utils import platform
 
 # ---------- Arabic shaping ----------
@@ -507,6 +510,29 @@ def count_cookie_lines(text):
     return count
 
 
+def write_crash(text):
+    """Save a traceback where the user can find it, next to the downloads."""
+    try:
+        folder = app_files_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        local = folder / "crash.txt"
+        local.write_text(text[-8000:], encoding="utf-8")
+    except Exception:
+        return
+    try:
+        staging = Path(tempfile.mkdtemp(dir=stage_dir())) / "crash.txt"
+        staging.write_text(text[-8000:], encoding="utf-8")
+        publish_download(staging)
+    except Exception:
+        pass
+
+
+class CrashHandler(ExceptionHandler):
+    def handle_exception(self, inst):
+        write_crash("".join(traceback.format_exception(type(inst), inst, inst.__traceback__)))
+        return ExceptionManager.RAISE
+
+
 def publish_download(source):
     if platform != "android":
         folder = Path.home() / "Downloads" / "HowWhyDownloader"
@@ -883,5 +909,16 @@ class DownloaderApp(App):
             self.set_progress(hi)
 
 
+def main():
+    ExceptionManager.add_handler(CrashHandler())
+    sys.excepthook = lambda kind, value, tb: write_crash(
+        "".join(traceback.format_exception(kind, value, tb)))
+    try:
+        DownloaderApp().run()
+    except BaseException:
+        write_crash(traceback.format_exc())
+        raise
+
+
 if __name__ == "__main__":
-    DownloaderApp().run()
+    main()
