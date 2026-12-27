@@ -19,6 +19,7 @@ from kivy.core.text import LabelBase
 from kivy.metrics import dp
 from kivy.lang import Builder
 from kivy.properties import (
+    BooleanProperty,
     ListProperty,
     NumericProperty,
     StringProperty,
@@ -178,6 +179,59 @@ BoxLayout:
             text: app.btn_download
             tone: 'accent'
             on_release: app.download()
+
+    BoxLayout:
+        size_hint_y: None
+        height: dp(42)
+        spacing: dp(10)
+        GlassButton:
+            text: app.btn_cookies
+            tone: 'normal'
+            on_release: app.toggle_cookies()
+        Label:
+            text: app.cookie_status
+            color: 1, 1, 1, 0.5
+            font_name: app.font_regular
+            font_size: '11sp'
+            halign: 'right'
+            valign: 'middle'
+            text_size: self.width, None
+
+    BoxLayout:
+        orientation: 'vertical'
+        size_hint_y: None
+        height: dp(198) if app.cookie_open else 0
+        opacity: 1 if app.cookie_open else 0
+        disabled: not app.cookie_open
+        spacing: dp(8)
+        GlassCard:
+            padding: dp(10), dp(6)
+            TextInput:
+                id: cookie_text
+                hint_text: app.hint_cookies
+                multiline: True
+                font_name: app.font_regular
+                font_size: '10sp'
+                background_color: 0, 0, 0, 0
+                foreground_color: 1, 1, 1, 0.9
+                hint_text_color: 1, 1, 1, 0.3
+                cursor_color: 0.35, 0.78, 1, 1
+        BoxLayout:
+            size_hint_y: None
+            height: dp(42)
+            spacing: dp(8)
+            GlassButton:
+                text: app.btn_cookie_save
+                tone: 'accent'
+                on_release: app.save_cookies()
+            GlassButton:
+                text: app.btn_cookie_pick
+                tone: 'normal'
+                on_release: app.pick_cookie_file()
+            GlassButton:
+                text: app.btn_cookie_clear
+                tone: 'normal'
+                on_release: app.clear_cookies()
 
     Label:
         text: app.status
@@ -407,6 +461,17 @@ def build_rows(formats, allow_merge):
     return rows
 
 
+def count_cookie_lines(text):
+    """Count Netscape cookie rows in a cookies.txt body."""
+    count = 0
+    for line in (text or "").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line.split("\t")) >= 6:
+            count += 1
+    return count
+
+
 def publish_download(source):
     if platform != "android":
         folder = Path.home() / "Downloads" / "HowWhyDownloader"
@@ -488,6 +553,15 @@ class DownloaderApp(App):
     hint_url = StringProperty("")
     btn_scan = StringProperty("")
     btn_download = StringProperty("")
+    btn_cookies = StringProperty("")
+    btn_cookie_save = StringProperty("")
+    btn_cookie_pick = StringProperty("")
+    btn_cookie_clear = StringProperty("")
+    hint_cookies = StringProperty("")
+    cookie_status = StringProperty("")
+    cookie_open = BooleanProperty(False)
+    cookie_count = 0
+    _cookie_request = 4711
     font_regular = StringProperty("DejaVuSans.ttf")
     font_bold = StringProperty("Cairo-Bold.ttf")
 
@@ -507,6 +581,12 @@ class DownloaderApp(App):
         self.hint_url = ar("الصق رابط الفيديو هنا")
         self.btn_scan = ar("افحص الجودات")
         self.btn_download = ar("تحميل")
+        self.btn_cookies = ar("كوكيز")
+        self.btn_cookie_save = ar("حفظ")
+        self.btn_cookie_pick = ar("اختار ملف")
+        self.btn_cookie_clear = ar("مسح")
+        self.hint_cookies = ar("الصق محتوى ملف cookies.txt هنا")
+        self.refresh_cookie_status()
         self.status = ar("جاهز")
         self.root_widget = Builder.load_string(KV)
         return self.root_widget
@@ -527,8 +607,113 @@ class DownloaderApp(App):
             "no_warnings": True,
             "windowsfilenames": True,
         }
+        cookie = self.cookie_path()
+        if self.cookie_count and cookie.is_file():
+            opts["cookiefile"] = str(cookie)
         opts.update(extra)
         return opts
+
+    # ---------- cookies ----------
+    def cookie_path(self):
+        return app_files_dir() / "cookies.txt"
+
+    def refresh_cookie_status(self):
+        try:
+            text = self.cookie_path().read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        self.cookie_count = count_cookie_lines(text)
+        if self.cookie_count:
+            self.cookie_status = ar("كوكيز محفوظة: ") + str(self.cookie_count)
+        else:
+            self.cookie_status = ar("مفيش كوكيز")
+
+    def toggle_cookies(self):
+        self.cookie_open = not self.cookie_open
+
+    def save_cookies(self, text=None):
+        if text is None:
+            text = self.root_widget.ids.cookie_text.text if self.root_widget is not None else ""
+        if count_cookie_lines(text) <= 0:
+            self.say(ar("مفيش كوكيز صالحة في النص"))
+            return False
+        path = self.cookie_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            self.say(ar("مش قادر أحفظ الكوكيز"))
+            return False
+        self.refresh_cookie_status()
+        self.say(ar("الكوكيز اتسجلت، جرب تاني"))
+        return True
+
+    def clear_cookies(self):
+        try:
+            self.cookie_path().unlink()
+        except OSError:
+            pass
+        if self.root_widget is not None:
+            self.root_widget.ids.cookie_text.text = ""
+        self.refresh_cookie_status()
+        self.say(ar("الكوكيز اتمسحت"))
+
+    def pick_cookie_file(self):
+        if platform != "android":
+            self.say(ar("اختيار الملف على الموبايل بس"))
+            return
+        try:
+            from android import activity as android_activity
+            from jnius import autoclass
+
+            Intent = autoclass("android.content.Intent")
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            intent = Intent(Intent.ACTION_GET_CONTENT)
+            intent.setType("text/*")
+            intent.addCategory(Intent.CATEGORY_OPENABLE)
+            android_activity.bind(on_activity_result=self._on_cookie_result)
+            PythonActivity.mActivity.startActivityForResult(intent, self._cookie_request)
+            self.say(ar("اختار ملف الكوكيز"))
+        except Exception:
+            self.say(ar("مقدرتش أفتح الملفات، الصق المحتوى بدل كده"))
+
+    def _on_cookie_result(self, request, result, intent):
+        if request != self._cookie_request:
+            return
+        try:
+            from android import activity as android_activity
+
+            android_activity.unbind(on_activity_result=self._on_cookie_result)
+        except Exception:
+            pass
+        if result != -1 or intent is None:
+            self.say(ar("مفيش ملف اتختار"))
+            return
+        try:
+            from jnius import autoclass
+
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            stream = activity.getContentResolver().openInputStream(intent.getData())
+            reader = autoclass("java.io.BufferedReader")(autoclass("java.io.InputStreamReader")(stream))
+            lines = []
+            while True:
+                line = reader.readLine()
+                if line is None:
+                    break
+                lines.append(line)
+            reader.close()
+            stream.close()
+            text = "\n".join(lines)
+        except Exception:
+            self.say(ar("مقدرتش أقرا الملف، الصق المحتوى بدل كده"))
+            return
+        if self.root_widget is not None:
+            self.root_widget.ids.cookie_text.text = text
+        self.save_cookies(text)
 
     def render_rows(self):
         box = self.root_widget.ids.formats
