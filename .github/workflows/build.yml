@@ -185,6 +185,7 @@ jobs:
           assert code > 1030103, "versionCode must be above the Kivy build's 1030103"
           assert name == "2.0", "versionName should be 2.0"
           PY
+          p4a_dir="$HOME/p4a-patched"
           blacklist="$p4a_dir/pythonforandroid/bootstraps/webview/build/blacklist.txt"
           ! grep -qE '^wsgiref' "$blacklist" || echo "note: wsgiref is blacklisted, which is why the server is http.server"
           ! grep -qE '^(http|socketserver)' "$blacklist"
