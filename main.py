@@ -200,10 +200,19 @@ BoxLayout:
     BoxLayout:
         orientation: 'vertical'
         size_hint_y: None
-        height: dp(198) if app.cookie_open else 0
+        height: dp(216) if app.cookie_open else 0
         opacity: 1 if app.cookie_open else 0
         disabled: not app.cookie_open
         spacing: dp(8)
+        Label:
+            text: app.cookie_hint
+            size_hint_y: None
+            height: dp(18)
+            color: 1, 1, 1, 0.45
+            font_name: app.font_regular
+            font_size: '10sp'
+            text_size: self.width, None
+            halign: 'right'
         GlassCard:
             padding: dp(10), dp(6)
             TextInput:
@@ -284,16 +293,23 @@ def app_files_dir():
 
 
 def stage_dir():
-    if platform == "android":
-        from jnius import autoclass
+    """Work inside the app's own files directory so a long download survives."""
+    folder = app_files_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return folder
 
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        return Path(activity.getCacheDir().getAbsolutePath())
-    return app_files_dir()
+
+MERGE_VIDEO_MIME = "video/avc"
+MERGE_AUDIO_MIME = "audio/mp4a-latm"
+MAX_SAMPLE_BYTES = 16 * 1024 * 1024
+SYNC_TOLERANCE_US = 250000
 
 
 def mux_mp4_android(video, audio, output):
-    """Remux compatible, clear AVC/AAC samples without decoding or re-encoding."""
+    """Remux H.264 video and AAC audio into one MP4 without decoding anything."""
     from jnius import autoclass
 
     Extractor = autoclass("android.media.MediaExtractor")
@@ -302,7 +318,7 @@ def mux_mp4_android(video, audio, output):
     BufferInfo = autoclass("android.media.MediaCodec$BufferInfo")
     Codec = autoclass("android.media.MediaCodec")
     ByteBuffer = autoclass("java.nio.ByteBuffer")
-    expected = ((video, "video/avc"), (audio, "audio/mp4a-latm"))
+    expected = ((video, MERGE_VIDEO_MIME), (audio, MERGE_AUDIO_MIME))
     opened = []
     tracks = []
     muxer = None
@@ -311,59 +327,63 @@ def mux_mp4_android(video, audio, output):
             extractor = Extractor()
             opened.append(extractor)
             extractor.setDataSource(str(filename))
-            idx = next((i for i in range(extractor.getTrackCount())
-                        if extractor.getTrackFormat(i).getString("mime") == mime), None)
-            if idx is None:
-                raise OSError("The downloaded file does not contain a compatible audio or video track")
-            fmt = extractor.getTrackFormat(idx)
-            extractor.selectTrack(idx)
-            if extractor.getSampleSize() <= 0 or extractor.getSampleTime() < 0:
-                raise OSError("The downloaded track has no valid media samples")
-            tracks.append((extractor, fmt, mime))
+            index = next((i for i in range(extractor.getTrackCount())
+                          if extractor.getTrackFormat(i).getString("mime") == mime), None)
+            if index is None:
+                raise OSError(ar("الملف مفيهوش تراك متوافق للدمج"))
+            track_format = extractor.getTrackFormat(index)
+            extractor.selectTrack(index)
+            first = extractor.getSampleTime()
+            if extractor.getSampleSize() <= 0 or first < 0:
+                raise OSError(ar("التراك مفيهوش عينات صالحة"))
+            hint = 0
+            if track_format.containsKey("max-input-size"):
+                hint = track_format.getInteger("max-input-size")
+            tracks.append((extractor, track_format, mime, first, hint))
 
-        start_us = min(ext.getSampleTime() for ext, _, _ in tracks)
+        capacity = max(1024 * 1024, max(track[4] for track in tracks))
+        capacity = min(MAX_SAMPLE_BYTES, capacity)
         muxer = Muxer(str(output), MuxerFormat.MUXER_OUTPUT_MPEG_4)
-        rotation = next((fmt.getInteger("rotation-degrees") for _, fmt, mime in tracks
-                         if mime == "video/avc" and fmt.containsKey("rotation-degrees")), 0)
+        rotation = next((track[1].getInteger("rotation-degrees") for track in tracks
+                         if track[2] == MERGE_VIDEO_MIME and track[1].containsKey("rotation-degrees")), 0)
         if rotation in (90, 180, 270):
             muxer.setOrientationHint(rotation)
-        active = [(ext, muxer.addTrack(fmt), mime) for ext, fmt, mime in tracks]
+        active = [(track[0], muxer.addTrack(track[1]), track[2]) for track in tracks]
         muxer.start()
 
-        capacity = 1024 * 1024
         buffer = ByteBuffer.allocateDirect(capacity)
         sample = BufferInfo()
-        counts = {idx: 0 for _, idx, _ in active}
+        counts = {index: 0 for _, index, _ in active}
         while active:
-            i = min(range(len(active)), key=lambda k: active[k][0].getSampleTime())
-            extractor, idx, mime = active[i]
+            position = min(range(len(active)), key=lambda k: active[k][0].getSampleTime())
+            extractor, index, mime = active[position]
             pts = extractor.getSampleTime()
             size = extractor.getSampleSize()
             if pts < 0 or size < 0:
-                active.pop(i)
+                active.pop(position)
                 continue
             flags = extractor.getSampleFlags()
             if flags & (Extractor.SAMPLE_FLAG_ENCRYPTED | Extractor.SAMPLE_FLAG_PARTIAL_FRAME):
-                raise OSError("The media contains unsupported samples")
-            if size > 32 * 1024 * 1024:
-                raise OSError("A media sample is too large to merge safely")
+                raise OSError(ar("الملف فيه عينات مش مدعومة"))
+            if size > MAX_SAMPLE_BYTES:
+                raise OSError(ar("فيه عينة فيديو كبيرة جدا على الدمج"))
             if size > capacity:
-                capacity = 1 << (size - 1).bit_length()
+                capacity = min(MAX_SAMPLE_BYTES, 1 << (size - 1).bit_length())
                 buffer = ByteBuffer.allocateDirect(capacity)
             buffer.clear()
             if extractor.readSampleData(buffer, 0) != size:
-                raise OSError("The media sample could not be read in full")
+                raise OSError(ar("مقدرتش أقرا عينة كاملة من الملف"))
             if size:
                 sync = Codec.BUFFER_FLAG_KEY_FRAME if flags & Extractor.SAMPLE_FLAG_SYNC else 0
-                if mime == "video/avc" and counts[idx] == 0 and not sync:
-                    raise OSError("The first video sample is not a key frame")
-                sample.set(0, size, pts - start_us, sync)
-                muxer.writeSampleData(idx, buffer, sample)
-                counts[idx] += 1
+                if mime == MERGE_VIDEO_MIME and counts[index] == 0 and not sync:
+                    raise OSError(ar("أول فريم فيديو مش key frame"))
+                sample.set(0, size, pts, sync)
+                muxer.writeSampleData(index, buffer, sample)
+                counts[index] += 1
             if not extractor.advance():
-                active.pop(i)
+                active.pop(position)
         if not all(counts.values()):
-            raise OSError("The merge did not include both audio and video")
+            raise OSError(ar("الدمج مطلعش صوت وفيديو"))
         muxer.stop()
         muxer.release()
         muxer = None
@@ -373,23 +393,38 @@ def mux_mp4_android(video, audio, output):
                 item.release()
             except Exception:
                 pass
+
     if not Path(output).is_file() or Path(output).stat().st_size == 0:
-        raise OSError("The merged file is empty")
+        raise OSError(ar("الملف المدموج فاضي"))
+    verify_merged_mp4(output, expected)
+
+
+def verify_merged_mp4(path, expected):
+    """Prove the merged file has both tracks, real samples and aligned starts."""
+    from jnius import autoclass
+
+    Extractor = autoclass("android.media.MediaExtractor")
     check = Extractor()
+    firsts = {}
     try:
-        check.setDataSource(str(output))
+        check.setDataSource(str(path))
         for _, mime in expected:
-            idx = next((i for i in range(check.getTrackCount())
-                        if check.getTrackFormat(i).getString("mime") == mime), None)
-            if idx is None:
-                raise OSError("Merged file is missing an audio or video track")
-            check.selectTrack(idx)
-            if check.getSampleSize() <= 0:
-                raise OSError("The merged track is empty")
-            check.unselectTrack(idx)
+            index = next((i for i in range(check.getTrackCount())
+                          if check.getTrackFormat(i).getString("mime") == mime), None)
+            if index is None:
+                raise OSError(ar("الملف المدموج ناقص تراك"))
+            check.selectTrack(index)
+            first = check.getSampleTime()
+            if first < 0 or check.getSampleSize() <= 0:
+                raise OSError(ar("التراك المدموج فاضي"))
+            firsts[mime] = first
+            check.unselectTrack(index)
             check.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
     finally:
         check.release()
+    drift = abs(firsts[MERGE_VIDEO_MIME] - firsts[MERGE_AUDIO_MIME])
+    if drift > SYNC_TOLERANCE_US:
+        raise OSError(ar("الصوت والفيديو مش متزامنين في الملف المدموج"))
 
 
 def compatible_merge_audio(formats):
@@ -558,6 +593,7 @@ class DownloaderApp(App):
     btn_cookie_pick = StringProperty("")
     btn_cookie_clear = StringProperty("")
     hint_cookies = StringProperty("")
+    cookie_hint = StringProperty("")
     cookie_status = StringProperty("")
     cookie_open = BooleanProperty(False)
     cookie_count = 0
@@ -586,6 +622,7 @@ class DownloaderApp(App):
         self.btn_cookie_pick = ar("اختار ملف")
         self.btn_cookie_clear = ar("مسح")
         self.hint_cookies = ar("الصق محتوى ملف cookies.txt هنا")
+        self.cookie_hint = ar("انستجرام وفيس بوك محتاجين كوكيز، يوتيوب وتيك توك مش محتاجين")
         self.refresh_cookie_status()
         self.status = ar("جاهز")
         self.root_widget = Builder.load_string(KV)
@@ -760,7 +797,10 @@ class DownloaderApp(App):
                 info = ydl.extract_info(url, download=False)
         except Exception as error:
             self.busy = False
-            self.say(ar("فشل الفحص: ") + str(error)[:70])
+            if any(site in url.lower() for site in ("instagram.com", "facebook.com", "fb.watch")):
+                self.say(ar("الموقع ده غالبا محتاج كوكيز. افتح كوكيز والصق الملف وجرب تاني"))
+            else:
+                self.say(ar("فشل الفحص: ") + str(error)[:70])
             return
 
         rows = build_rows(info.get("formats") or [], platform == "android")
