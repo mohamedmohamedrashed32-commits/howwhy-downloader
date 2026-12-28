@@ -169,6 +169,9 @@ jobs:
           grep -q 'networkSecurityConfig' /tmp/manifest-tree.txt
           grep -q 'ServiceNazel' /tmp/manifest-tree.txt
           grep -q 'foregroundServiceType' /tmp/manifest-tree.txt
+          grep -q 'CancelDownloadReceiver' /tmp/manifest-tree.txt
+          grep -q 'android.intent.action.SEND' /tmp/manifest-tree.txt
+          grep -q 'SYSTEM_ALERT_WINDOW' /tmp/manifest-tree.txt
           grep -q 'extractNativeLibs' /tmp/manifest-tree.txt
           grep -q 'extractNativeLibs=0xffffffff' /tmp/manifest-tree.txt && { echo "ERROR: extractNativeLibs is false"; exit 1; } || true
           "$aapt2" dump badging "$apk" > /tmp/badging.txt
@@ -178,9 +181,11 @@ jobs:
           text = open("/tmp/badging.txt").read()
           code = int(re.search(r"versionCode='(\d+)'", text).group(1))
           name = re.search(r"versionName='([^']+)'", text).group(1)
+          package = re.search(r"package: name='([^']+)'", text).group(1)
+          assert package == "com.nazel.downloader", "application id should be com.nazel.downloader"
           print("versionCode", code, "versionName", name)
           assert code > 1030103, "versionCode must be above the Kivy build's 1030103"
-          assert name == "2.3.1", "versionName should be 2.3.1"
+          assert name == "2.4.0", "versionName should be 2.4.0"
           PY
           p4a_dir="$HOME/p4a-patched"
           blacklist="$p4a_dir/pythonforandroid/bootstraps/webview/build/blacklist.txt"
