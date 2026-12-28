@@ -1,0 +1,161 @@
+"""The loopback HTTP server between the page and the engine.
+
+Loopback is shared with every app on the phone, so each request must name this
+server in Host and carry the session cookie. /boot alone trades the token for
+the cookie; the page's JavaScript never sees either.
+"""
+import json
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from . import config, cookies
+from .logs import log
+
+MAX_BODY = 1024 * 1024
+TEXT = "text/plain; charset=utf-8"
+FONT = "font/ttf"
+# an allow-list: a request path is never turned into a file path
+ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/Cairo-Regular.ttf": ("fonts/Cairo-Regular.ttf", FONT),
+    "/static/Cairo-Bold.ttf": ("fonts/Cairo-Bold.ttf", FONT),
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "Nazel"
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def log_message(self, *args):
+        pass  # request lines carry the token on /boot
+
+    def _send(self, code, body, content_type=TEXT, headers=()):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control",
+                         "max-age=86400" if content_type == FONT else "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, payload):
+        self._send(200, json.dumps(payload), "application/json")
+
+    def _refuse(self, code=403, message="forbidden"):
+        self.close_connection = True  # an unread body must not reach the next request
+        self._send(code, message, headers=(("Connection", "close"),))
+
+    def _host_ok(self):
+        port = self.server.server_address[1]
+        return (self.headers.get("Host") or "").lower() in (
+            "127.0.0.1:%d" % port, "localhost:%d" % port)
+
+    def _same(self, value):
+        return secrets.compare_digest(value.encode("utf-8", "replace"),
+                                      self.server.token.encode())
+
+    def _authorised(self):
+        if not self._host_ok():
+            return False
+        prefix = config.COOKIE + "="
+        parts = (self.headers.get("Cookie") or "").split(";")
+        return any(self._same(p.strip()[len(prefix):])
+                   for p in parts if p.strip().startswith(prefix))
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if url.path == "/boot":
+            if not (self._host_ok() and self._same(query.get("t", [""])[0])):
+                return self._refuse()
+            cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (
+                config.COOKIE, self.server.token)
+            return self._send(302, b"", headers=(("Set-Cookie", cookie), ("Location", "/")))
+        if not self._authorised():
+            return self._refuse()
+        state = self.server.engine.state
+        if url.path == "/api/state":
+            return self._json(state.snapshot())
+        if url.path == "/api/wait":
+            try:
+                since = int(query.get("since", ["-1"])[0])
+                timeout = float(query.get("timeout", ["20"])[0])
+            except ValueError:
+                return self._refuse(400, "bad request")
+            return self._json(state.wait(since, min(30.0, max(0.0, timeout))))
+        asset = ASSETS.get("/" if url.path == "/index.html" else url.path)
+        if asset is None:
+            return self._send(404, "not found")
+        try:
+            data = (config.UI_DIR / asset[0]).read_bytes()
+        except OSError as error:
+            log("asset missing: %r" % (error,))
+            return self._send(500, "asset missing")
+        return self._send(200, data, asset[1])
+
+    def _body(self):
+        """The JSON object posted by the page, or None when it is not one."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= MAX_BODY:
+                return None
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, RecursionError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def do_POST(self):
+        if not self._authorised():
+            return self._refuse()
+        payload = self._body()
+        if payload is None:
+            return self._refuse(400, "bad request")
+        engine = self.server.engine
+        path = urlsplit(self.path).path
+        if path == "/api/scan":
+            return self._json({"accepted": engine.scan(str(payload.get("url", "")))})
+        if path == "/api/download":
+            return self._json({"accepted": engine.download(str(payload.get("id", "")))})
+        if path == "/api/cookies":
+            return self._json({"saved": cookies.save(engine.state, str(payload.get("text", "")))})
+        if path == "/api/cookies/clear":
+            return self._json({"cleared": cookies.clear(engine.state)})
+        if path == "/api/js-error":
+            log("page error: " + str(payload.get("message"))[:2000])
+            return self._json({"logged": True})
+        return self._send(404, "not found")
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, engine, token, port):
+        self.engine = engine
+        self.token = token
+        super().__init__(("127.0.0.1", port), Handler)
+
+    @property
+    def port(self):
+        return self.server_address[1]
+
+    def boot_url(self):
+        return "http://127.0.0.1:%d/boot?t=%s" % (self.port, self.token)
+
+
+def start(engine, token, port=config.PORT):
+    """Serve on a background thread; fall back to any free port."""
+    try:
+        server = Server(engine, token, port)
+    except OSError as error:
+        log("port %d is busy (%r); taking any free port" % (port, error))
+        server = Server(engine, token, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
