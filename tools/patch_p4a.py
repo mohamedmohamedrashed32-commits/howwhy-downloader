@@ -81,9 +81,8 @@ def main(argv):
             // Go back if there is web page history behind,""",
             "back: WebView screen history below API 33")
 
-    replace(activity,
-            "    public boolean onKeyDown(int keyCode, KeyEvent event) {",
-            """    private void handleNazelBack() {
+    text = activity.read_text()
+    back_method = """    private void handleNazelBack() {
         if (mWebView == null) {
             moveTaskToBack(true);
             return;
@@ -91,7 +90,7 @@ def main(argv):
         mWebView.evaluateJavascript("history.length > 1 ? 'back' : 'exit'",
                 new android.webkit.ValueCallback<String>() {
                     @Override public void onReceiveValue(String value) {
-                        if ("\"back\"".equals(value)) {
+                        if ("\\"back\\"".equals(value)) {
                             mWebView.evaluateJavascript("history.back()", null);
                         } else {
                             moveTaskToBack(true);
@@ -100,8 +99,18 @@ def main(argv):
                 });
     }
 
-    public boolean onKeyDown(int keyCode, KeyEvent event) {""",
-            "back: shared history handler")
+"""
+    annotated = """    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {"""
+    plain = "    public boolean onKeyDown(int keyCode, KeyEvent event) {"
+    if annotated in text:
+        text = text.replace(annotated, back_method + annotated, 1)
+    elif plain in text:
+        text = text.replace(plain, back_method + plain, 1)
+    else:
+        raise SystemExit("patch anchor missing: activity onKeyDown for the back handler")
+    activity.write_text(text)
+    print("patched back: shared history handler")
 
     # clear history once the real page has loaded
     replace(activity,
