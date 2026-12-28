@@ -33,8 +33,20 @@ def for_url(url):
     return None
 
 
-def failure_hint(url):
-    return getattr(for_url(url), "FAILURE_HINT", None)
+def failure_hint(url, error=None):
+    module = for_url(url)
+    if module is None:
+        return None
+    raw = str(error or "").lower()
+    if "youtube" in getattr(module, "__name__", ""):
+        if not error:
+            return getattr(module, "FAILURE_HINT", None)
+        if any(token in raw for token in ("429", "confirm you're not a bot", "sign in", "login")):
+            return "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
+        if any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns")):
+            return "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
+        return None
+    return getattr(module, "FAILURE_HINT", None)
 
 
 def ydl_options(url):
