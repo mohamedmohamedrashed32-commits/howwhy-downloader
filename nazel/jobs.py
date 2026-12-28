@@ -8,7 +8,7 @@ from . import files
 
 STORE_FILE = "jobs.json"
 STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
-FIELDS = ("id", "url", "format_id", "audio_format_id", "kind", "folder",
+FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder",
           "state", "bytes", "percent", "error", "published_uri",
           "created_at", "updated_at", "phase")
 
@@ -29,11 +29,12 @@ class JobStore:
         with self._lock:
             self._jobs = {}
             for item in raw:
-                required = tuple(k for k in FIELDS if k != "phase")
+                required = tuple(k for k in FIELDS if k not in ("phase", "title"))
                 if not isinstance(item, dict) or not all(k in item for k in required):
                     continue
                 job = {k: item.get(k) for k in FIELDS}
                 job["phase"] = job.get("phase") or "queued"
+                job["title"] = str(job.get("title") or "نازل")
                 if job["state"] not in STATES:
                     continue
                 # A process death cannot leave a live worker. Keep its partials.
@@ -47,10 +48,10 @@ class JobStore:
         files.write_private(STORE_FILE,
                             json.dumps(list(self._jobs.values()), ensure_ascii=False))
 
-    def create(self, url, row, folder):
+    def create(self, url, row, folder, title=""):
         now = int(time.time())
         job = {
-            "id": uuid.uuid4().hex, "url": str(url),
+            "id": uuid.uuid4().hex, "url": str(url), "title": str(title or "نازل"),
             "format_id": str(row.get("id", "")),
             "audio_format_id": str(row.get("audio_id", "")),
             "kind": str(row.get("kind", "video")), "folder": str(folder),

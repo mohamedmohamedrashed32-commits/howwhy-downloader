@@ -42,9 +42,18 @@ def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
     return 0
 
 
-def _sleep_forever():
+def _sleep_forever(running=None):
+    """Keep the process alive and reconcile the optional overlay on main."""
     while True:
-        time.sleep(3600)
+        if running is not None:
+            try:
+                if android.can_draw_overlays():
+                    android.show_overlay_bubble()
+                else:
+                    android.hide_overlay_bubble()
+            except Exception as error:
+                log("overlay monitor failed: %r" % (error,))
+        time.sleep(1.0 if running is not None else 3600)
 
 
 def run_service():
@@ -66,7 +75,7 @@ def run_service():
             time.sleep(0.25)
     threading.Thread(target=watch_notification_commands, daemon=True).start()
     log("service serving on 127.0.0.1:%d" % running.port)
-    _sleep_forever()
+    _sleep_forever(running)
 
 
 def run_activity():

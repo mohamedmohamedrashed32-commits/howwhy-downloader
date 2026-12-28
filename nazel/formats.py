@@ -65,6 +65,11 @@ def _classify(fmt, merge_audio):
         return _row(fmt, "audio", label, size), ext == "m4a"
 
     if acodec == "none":
+        # Some progressive sources (notably Instagram) report an unknown video
+        # codec. Keep the direct playable stream instead of dropping every row.
+        if ext == "mp4" and vcodec in (None, "", "unknown"):
+            label = "%dp  فيديو" % height if height else "فيديو"
+            return _row(fmt, "video", label, size), True
         if ext != "mp4" or not merge_audio or not (vcodec or "").lower().startswith(H264):
             return None
         label = "%dp  مع دمج الصوت" % height if height else "فيديو  مع دمج الصوت"

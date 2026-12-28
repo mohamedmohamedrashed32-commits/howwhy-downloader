@@ -5,6 +5,7 @@ Errors are OSError with a message that is safe to show the user.
 """
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from . import config
@@ -20,28 +21,47 @@ def available():
     return config.IS_ANDROID or shutil.which("ffmpeg") is not None
 
 
-def merge(video, audio, output):
+def merge(video, audio, output, control_check=None):
+    check = control_check or (lambda: None)
+    check()
     if config.IS_ANDROID:
-        _mux_android(video, audio, output)
+        _mux_android(video, audio, output, check)
     else:
-        _mux_ffmpeg(video, audio, output)
+        _mux_ffmpeg(video, audio, output, check)
     if not Path(output).is_file() or Path(output).stat().st_size == 0:
         raise OSError("الملف المدموج فاضي")
     if config.IS_ANDROID:
         _verify_android(output)
 
 
-def _mux_ffmpeg(video, audio, output):
+def _mux_ffmpeg(video, audio, output, control_check=None):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise OSError("محتاج ffmpeg عشان يدمج الصوت مع الفيديو")
-    result = subprocess.run(
+    check = control_check or (lambda: None)
+    process = subprocess.Popen(
         [ffmpeg, "-v", "error", "-y", "-i", str(video), "-i", str(audio),
          "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
          "-movflags", "+faststart", str(output)],
-        capture_output=True, text=True, errors="replace")
-    if result.returncode != 0:
-        raise OSError("الدمج فشل: " + result.stderr.strip()[-120:])
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+    try:
+        while process.poll() is None:
+            check()
+            time.sleep(0.1)
+        error = process.stderr.read() if process.stderr else ""
+        if process.returncode != 0:
+            raise OSError("الدمج فشل: " + error.strip()[-120:])
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        raise
+    finally:
+        if process.stderr:
+            process.stderr.close()
 
 
 def _track_index(extractor, mime):
@@ -51,7 +71,8 @@ def _track_index(extractor, mime):
     raise OSError("الملف مفيهوش تراك متوافق للدمج")
 
 
-def _mux_android(video, audio, output):
+def _mux_android(video, audio, output, control_check=None):
+    check = control_check or (lambda: None)
     from jnius import autoclass
 
     Extractor = autoclass("android.media.MediaExtractor")
@@ -94,6 +115,7 @@ def _mux_android(video, audio, output):
         sample = BufferInfo()
         written = {index: 0 for _, index, _ in active}
         while active:
+            check()
             # interleave: always write the track that is furthest behind
             position = min(range(len(active)), key=lambda k: active[k][0].getSampleTime())
             extractor, index, mime = active[position]

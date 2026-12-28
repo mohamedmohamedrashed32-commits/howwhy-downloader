@@ -24,6 +24,8 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/Cairo-Regular.ttf": ("fonts/Cairo-Regular.ttf", FONT),
     "/static/Cairo-Bold.ttf": ("fonts/Cairo-Bold.ttf", FONT),
+    "/static/NotoKufiArabic-Regular.ttf": ("fonts/NotoKufiArabic-Regular.ttf", FONT),
+    "/static/NotoKufiArabic-Bold.ttf": ("fonts/NotoKufiArabic-Bold.ttf", FONT),
 }
 
 
@@ -74,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
     def _consume_pending_share(self):
         # Preserve the handoff while another scan/download owns the legacy
         # single scan slot. It will be consumed on the next long-poll turn.
-        if self.server.engine.state.busy:
+        if self.server.engine.scan_running:
             return
         pending_share = config.files_dir() / "pending-share.txt"
         try:
@@ -105,6 +107,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(state.snapshot())
         if url.path == "/api/jobs":
             return self._json({"jobs": state_engine_jobs(self.server.engine)})
+        if url.path == "/api/overlay/status":
+            return self._json({"granted": bool(config.IS_ANDROID and android.can_draw_overlays())})
         if url.path == "/api/downloads":
             records = downloads.list_downloads()
             for record in records:
@@ -151,8 +155,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(400, "bad request")
         engine = self.server.engine
         path = urlsplit(self.path).path
+        if path == "/api/url":
+            value = str(payload.get("url", ""))
+            if not value.strip():
+                return self._json({"accepted": engine.set_url("")})
+            return self._json({"accepted": engine.set_url(value)})
         if path == "/api/scan":
             return self._json({"accepted": engine.scan(str(payload.get("url", "")))})
+        if path == "/api/overlay/request":
+            if not config.IS_ANDROID:
+                return self._json({"granted": False, "error": "الفقاعة متاحة على أندرويد فقط"})
+            granted = android.request_overlay_permission()
+            return self._json({"granted": bool(granted)})
         if path == "/api/download":
             return self._json({"accepted": engine.download(str(payload.get("id", "")))})
         if path == "/api/jobs/pause":
@@ -173,7 +187,14 @@ class Handler(BaseHTTPRequestHandler):
                 if config.IS_ANDROID:
                     if not android.content_uri_exists(record["uri"]):
                         raise OSError("الملف اتمسح من خارج التطبيق")
-                    android.open_content_uri(record["uri"], record.get("mime", "*/*"))
+                    try:
+                        android.open_content_uri(record["uri"], record.get("mime", "*/*"))
+                    except Exception as open_error:
+                        if android.is_activity_not_found(open_error):
+                            android.share_content_uri(record["uri"], record.get("mime", "*/*"))
+                            return self._json({"opened": False, "shared": True,
+                                               "error": "مفيش مشغل مناسب؛ فتحت قائمة المشاركة"})
+                        raise
                 else:
                     import webbrowser
                     from pathlib import Path
@@ -183,7 +204,11 @@ class Handler(BaseHTTPRequestHandler):
                     webbrowser.open(target.resolve().as_uri())
                 return self._json({"opened": True})
             except Exception as error:
-                return self._json({"opened": False, "error": str(error)[:180]})
+                log("open download failed: %r" % (error,))
+                message = ("الملف مش موجود أو اتمسح من خارج التطبيق."
+                           if "مش موجود" in str(error) or "اتمسح" in str(error)
+                           else "مقدرتش أفتح الملف. جرّب مشاركته مع مشغل تاني.")
+                return self._json({"opened": False, "error": message})
         if path == "/api/downloads/share":
             record = downloads.get(str(payload.get("id", "")))
             if record is None:
@@ -197,7 +222,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"shared": False, "error": "المشاركة متاحة على أندرويد فقط"})
                 return self._json({"shared": True})
             except Exception as error:
-                return self._json({"shared": False, "error": str(error)[:180]})
+                log("share download failed: %r" % (error,))
+                return self._json({"shared": False, "error": "الملف مش موجود أو مقدرتش أشارك الملف."})
         if path == "/api/downloads/delete":
             record = downloads.get(str(payload.get("id", "")))
             if record is None:
@@ -214,7 +240,9 @@ class Handler(BaseHTTPRequestHandler):
                 downloads.remove(record["id"])
                 return self._json({"deleted": True})
             except Exception as error:
-                return self._json({"deleted": False, "error": str(error)[:180]})
+                log("delete download failed: %r" % (error,))
+                return self._json({"deleted": False,
+                                   "error": "الملف مش موجود أو اتمسح من خارج التطبيق."})
         if path == "/api/metrics":
             name = str(payload.get("milestone", ""))[:64]
             if name == "first-paint":

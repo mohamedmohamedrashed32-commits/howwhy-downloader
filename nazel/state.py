@@ -14,6 +14,7 @@ class State:
         self._changed = threading.Condition()
         self.version = 0
         self.busy = False
+        self.scan_running = False
         self.status = ""
         self.status_bad = False
         self.progress = 0.0
@@ -78,7 +79,7 @@ class State:
                 item = {name: row[name] for name in ROW_FIELDS}
                 target.append(item)
             return {
-                "version": self.version, "busy": self.busy, "status": self.status,
+                "version": self.version, "busy": self.busy, "scan_running": self.scan_running, "status": self.status,
                 "status_bad": self.status_bad, "progress": self.progress,
                 "url": self.url, "title": self.title,
                 "cookie_count": self.cookie_count, "cookie_status": self.cookie_status,

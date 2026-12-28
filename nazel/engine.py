@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import android, config, cookies, downloads, formats, jobs, muxer, sites, storage
 from .logs import log
@@ -24,8 +25,20 @@ class CancelRequested(Exception):
 
 
 def extract_url(text):
-    match = URL_IN_TEXT.search(text or "")
-    return match.group(0).rstrip(".,!?،؛:)]}»\'\"") if match else ""
+    """Extract one safe HTTP(S) URL from plain text at the app boundary."""
+    match = URL_IN_TEXT.search(str(text or ""))
+    if not match:
+        return ""
+    candidate = match.group(0).rstrip(".,!?،؛:)]}»\'\"")
+    try:
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            return ""
+        # Accessing port also validates malformed bracket/port syntax.
+        _ = parsed.port
+    except ValueError:
+        return ""
+    return candidate
 
 
 def clean_staging():
@@ -41,8 +54,19 @@ def preload():
 
 
 def _short(error):
-    text = re.sub(r"\x1b\[[0-9;]*m", "", str(error))
-    return text.removeprefix("ERROR: ")[:90]
+    """Return a stable Arabic user message; raw diagnostics stay in nazel.log."""
+    raw = str(error).lower()
+    if "429" in raw or "confirm you're not a bot" in raw or "sign in" in raw or "login" in raw:
+        return "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
+    if any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns", "temporary failure")):
+        return "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
+    if "unknown url" in raw or "android.net.uri" in raw or "illegalargumentexception" in raw:
+        return "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني."
+    if "javascript runtime" in raw or "js runtime" in raw:
+        return "YouTube محتاج JavaScript runtime مش موجود في النسخة الحالية."
+    if "hls" in raw or "mpeg-ts" in raw or "transport stream" in raw:
+        return "صيغة البث دي مش مدعومة للحفظ كـ MP4 على الجهاز ده."
+    return "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني."
 
 
 class Engine:
@@ -56,8 +80,14 @@ class Engine:
         self._active = set()
         self._controls = {}
         self._scan_running = False
+        self._scan_epoch = 0
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
         self._reconcile_rows()
+
+    @property
+    def scan_running(self):
+        with self._lock:
+            return self._scan_running
 
     def _reconcile_rows(self):
         """Reflect persisted jobs into current scan rows when IDs still match."""
@@ -82,7 +112,7 @@ class Engine:
             "noplaylist": True, "playlist_items": "1", "quiet": True,
             "no_warnings": True, "noprogress": True, "no_color": True,
             "logger": media_log, "plugin_dirs": [], "windowsfilenames": True,
-            "socket_timeout": 20, "retries": 5, "fragment_retries": 5,
+            "socket_timeout": 2, "retries": 0, "fragment_retries": 0,
             "concurrent_fragment_downloads": 4, "continuedl": True,
         }
         if self.state.cookie_count and cookies.path().is_file():
@@ -100,21 +130,40 @@ class Engine:
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
 
+    def set_url(self, text):
+        """Synchronise the URL field; a non-empty URL starts a fresh scan."""
+        url = extract_url(str(text or ""))
+        if not str(text or "").strip():
+            with self._lock:
+                self._scan_epoch += 1
+                self._scan_running = False
+                self.state.update(url="", title="", rows=[], progress=0.0,
+                                  status="", status_bad=False, scan_running=False,
+                                  busy=bool(self._active or self._queue))
+                self.state.save()
+            return True
+        return self.scan(url)
+
     def scan(self, text):
-        url = extract_url(text)
+        url = extract_url(str(text or ""))
         if not url:
-            if not self.state.busy:
-                self.state.say("رابط غير صحيح", bad=True)
-            return False
-        if not self.state.claim(url=url, title="", rows=[], progress=0.0,
-                                status="بيفحص الجودات...", status_bad=False):
+            self.state.say("الرابط غير صالح. استخدم رابط يبدأ بـ http أو https.", bad=True)
             return False
         with self._lock:
+            if self._scan_running and self.state.url == url:
+                return False
+            # A changed URL supersedes the old scan. Its generation token makes
+            # the older worker's eventual result a no-op.
+            self._scan_epoch += 1
+            epoch = self._scan_epoch
             self._scan_running = True
-        self._start(self._scan, url)
+            self.state.update(url=url, title="", rows=[], progress=0.0,
+                              status="بيفحص الجودات...", status_bad=False,
+                              scan_running=True, busy=True)
+        self._start(self._scan, url, epoch)
         return True
 
-    def _scan(self, url):
+    def _scan(self, url, epoch):
         try:
             import yt_dlp
             with yt_dlp.YoutubeDL(self.options(url, skip_download=True)) as ydl:
@@ -127,18 +176,27 @@ class Engine:
             title = str(info.get("title") or "")[:60]
         except Exception as error:
             log("scan failed: %r" % (error,))
-            self.state.say(sites.failure_hint(url) or "فشل الفحص: " + _short(error), bad=True)
+            with self._lock:
+                current = epoch == self._scan_epoch
+            if current:
+                self.state.say(sites.failure_hint(url, error) or "فشل الفحص: " + _short(error), bad=True)
         else:
-            if rows:
-                self.state.update(rows=rows, title=title, status="العنوان: " + title[:40])
-                self._reconcile_rows()
-            else:
-                self.state.say("مفيش جودات اتلاقت", bad=True)
+            with self._lock:
+                current = epoch == self._scan_epoch
+            if current:
+                if rows:
+                    self.state.update(rows=rows, title=title, status="العنوان: " + title[:40])
+                    self._reconcile_rows()
+                else:
+                    self.state.say("مفيش جودات اتلاقت", bad=True)
         finally:
             with self._lock:
-                self._scan_running = False
-                busy = bool(self._active or self._queue)
-            self.state.update(busy=busy)
+                current = epoch == self._scan_epoch
+                if current:
+                    self._scan_running = False
+                busy = bool(self._scan_running or self._active or self._queue)
+            if current:
+                self.state.update(scan_running=False, busy=busy)
             self.state.save()
 
     def download(self, row_id):
@@ -154,10 +212,11 @@ class Engine:
             # A failed retry is a new attempt; discard only that failed attempt's
             # private partial folder, never any already-published media.
             for previous in self.job_store.list():
-                if previous["format_id"] == str(row_id) and previous["state"] == "failed":
+                if (previous["url"] == self.state.url and
+                        previous["format_id"] == str(row_id) and previous["state"] == "failed"):
                     shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
             folder = config.files_dir() / "jobs" / "pending"
-            job = self.job_store.create(self.state.url, row, folder)
+            job = self.job_store.create(self.state.url, row, folder, self.state.title)
             folder = config.files_dir() / "jobs" / job["id"]
             job = self.job_store.update(job["id"], folder=str(folder))
             self._controls[job["id"]] = {"pause": False, "cancel": False}
@@ -182,6 +241,8 @@ class Engine:
             thread = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
             self.worker = thread
             thread.start()
+        self.state.update(progress=self._aggregate_locked(),
+                          busy=bool(self._scan_running or self._active or self._queue))
 
     def _aggregate_locked(self):
         jobs_now = [self.job_store.get(i) for i in self._active]
@@ -190,6 +251,8 @@ class Engine:
                 if jobs_now else 0.0)
 
     def _find_row_for_job(self, job):
+        if job.get("url") != self.state.url:
+            return None
         row = self.state.find_row(job["format_id"])
         if row is None:
             return None
@@ -219,7 +282,7 @@ class Engine:
                     raise CancelRequested()
             except CancelRequested:
                 raise
-            record = downloads.add(self.state.title, target, row["kind"])
+            record = downloads.add(job.get("title") or "نازل", target, row["kind"])
             self.job_store.update(job_id, state="done", percent=100,
                                   published_uri=record.get("uri", ""), error="")
             self.state.set_row(job["format_id"], state="done", percent=100)
@@ -244,9 +307,9 @@ class Engine:
             with self._lock:
                 self._active.discard(job_id)
                 self._controls.pop(job_id, None)
+                self._dispatch_locked()
                 self.state.update(progress=self._aggregate_locked(),
                                   busy=bool(self._scan_running or self._active or self._queue))
-                self._dispatch_locked()
                 self.state.save()
                 remaining = bool(self._active or self._queue)
                 aggregate = self._aggregate_locked()
@@ -314,6 +377,7 @@ class Engine:
             if control is None:
                 return False
             control["cancel"] = True
+            self.state.say("بيتم الإلغاء...", bad=False)
             return True
 
     def cancel_all(self):
@@ -333,6 +397,8 @@ class Engine:
                 control = self._controls.get(job_id)
                 if control is not None:
                     control["cancel"] = True
+            if had_work:
+                self.state.say("بيتم إلغاء التنزيلات...", bad=False)
             no_active = not self._active
         if no_active and had_work and config.IS_ANDROID:
             android.update_notification("تم الإلغاء", finished=True)
@@ -370,8 +436,9 @@ class Engine:
         output = root / (video.stem.removesuffix(" (فيديو)") + ".mp4")
         with self._merge_lock:
             self._check_control(control or {})
-            muxer.merge(video, audio, output)
+            muxer.merge(video, audio, output, control_check=lambda: self._check_control(control or {}))
         self._check_control(control or {})
+        self._validate_media(output)
         if job_id:
             self.job_store.update(job_id, phase="complete")
         return output
@@ -420,8 +487,25 @@ class Engine:
                             progress_hooks=[progress])
         with yt_dlp.YoutubeDL(opts) as ydl:
             code = ydl.download([url])
-        outputs = [p for p in folder.iterdir() if p.is_file() and p.stat().st_size > 0
-                   and p.suffix not in PARTIAL_SUFFIXES]
+        outputs = [p for p in folder.iterdir() if p.is_file() and p.stat().st_size >= 1024
+                   and p.suffix.lower() not in PARTIAL_SUFFIXES]
         if code != 0 or len(outputs) != 1:
-            raise OSError("الملف مانزلش كامل")
+            raise OSError("الملف مانزلش كامل أو حجمه غير صالح")
+        self._validate_media(outputs[0])
         return outputs[0]
+
+    @staticmethod
+    def _validate_media(path):
+        """Reject tiny placeholders and transport streams mislabeled as MP4."""
+        size = path.stat().st_size
+        if size < 1024:
+            raise OSError("الملف المستلم صغير جدًا ومش فيديو صالح")
+        suffix = path.suffix.lower()
+        with path.open("rb") as stream:
+            head = stream.read(65536)
+        if suffix in (".mp4", ".m4a", ".mov") and (len(head) < 12 or head[4:8] != b"ftyp"):
+            if head[:1] == b"G" or (len(head) > 376 and head[0] == 0x47 and head[188] == 0x47):
+                raise OSError("مصدر HLS وصل كـ MPEG-TS؛ مش هيتحفظ باسم MP4 غير صالح")
+            raise OSError("بنية ملف MP4 غير سليمة؛ الملف اترفض قبل الحفظ")
+        if suffix in (".ts", ".m2ts"):
+            raise OSError("صيغة بث MPEG-TS غير مدعومة للحفظ كملف MP4")

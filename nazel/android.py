@@ -72,10 +72,13 @@ def show_error(text):
 
 
 def show_splash():
-    """Paint a tiny local splash before Python waits for the service port."""
+    """Paint the same obsidian download mark used by the Android presplash."""
     page = ("<meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
-            "<body style='margin:0;background:#050506;color:#f5f5f7;display:grid;"
-            "place-items:center;height:100vh;font:700 24px sans-serif'>نازل</body>")
+            "<body style='margin:0;background:#050506;display:grid;place-items:center;height:100vh'>"
+            "<svg width='176' height='176' viewBox='0 0 224 224' xmlns='http://www.w3.org/2000/svg'>"
+            "<rect x='18' y='18' width='188' height='188' rx='48' fill='#18181c' stroke='#46464e'/>"
+            "<g fill='none' stroke='#f5f5f7' stroke-width='12' stroke-linecap='round' stroke-linejoin='round'>"
+            "<path d='M112 54v94m-40-38 40 40 40-40M62 170h100'/></g></svg></body>")
     try:
         from urllib.parse import quote
         load_url("data:text/html;charset=utf-8," + quote(page))
@@ -296,6 +299,35 @@ def request_overlay_permission():
     except Exception as error:
         log("could not open overlay settings: %r" % (error,))
         return False
+
+
+def is_activity_not_found(error):
+    """Recognise Android's missing-handler exception without leaking Java text."""
+    text = str(error).lower()
+    return "activitynotfoundexception" in text or "no activity found" in text
+
+
+def show_overlay_bubble():
+    """Ask the Java helper to add its small, non-focusable floating bubble."""
+    if _context is None or not can_draw_overlays():
+        return False
+    try:
+        helper = _autoclass("com.nazel.downloader.OverlayBubble")
+        helper.show(_context)
+        return True
+    except Exception as error:
+        log("overlay bubble could not be shown: %r" % (error,))
+        return False
+
+
+def hide_overlay_bubble():
+    if _context is None:
+        return
+    try:
+        _autoclass("com.nazel.downloader.OverlayBubble").hide(_context)
+    except Exception as error:
+        log("overlay bubble could not be hidden: %r" % (error,))
+
 
 def save_to_downloads(source, kind="video"):
     """Copy a finished file into Download/ through MediaStore (no permission)."""
