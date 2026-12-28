@@ -4,9 +4,9 @@ An Android app that downloads video and audio from YouTube and the other sites
 yt-dlp supports. Two lists, one for video that plays with sound, one for audio
 on its own, and each row downloads by itself with its own progress.
 
-- Version: 2.3 (versionCode 2003000; see `buildozer.spec`), landscape
+- Version: 2.4.0 (versionCode 2004000; see `buildozer.spec`), portrait and landscape
 - Minimum Android: 11 (API 30), target 34
-- Signed with the debug key pinned in `keystore/`, so new builds install over old ones
+- Signed with the debug key pinned in `keystore/`; package id changes install as a separate app
 - License: MIT
 
 The interface is Arabic, right to left, dark glass. The app name is Nazel
@@ -22,9 +22,9 @@ and shows two lists:
 - **صوت** (audio): the M4A tracks, audio only.
 
 Tap a row and it downloads. The row shows its own percentage while it runs,
-then "تم" (done) or "تاني" (retry). Finished files go to the phone's Downloads
-folder under `HowWhyDownloader/`. A download keeps running when the app is
-closed, because the work lives in a foreground service.
+then "تم" (done) or "تاني" (retry). Finished files go to `Download/Nazel/Video/` or `Download/Nazel/Audio/`. The in-app
+downloads list keeps the published file name, size and MediaStore URI, and can
+open or delete a saved file. Downloads run in the foreground service, with a FIFO queue (up to two active jobs), per-row progress, pause/resume, and cancellation. A paused job keeps its partial files in the app-private jobs directory until resumed or cancelled.
 
 Private or bot-checked sites can be fed a `cookies.txt` from the Cookies panel.
 YouTube in particular often wants cookies when it decides a client looks
@@ -39,6 +39,15 @@ anything.
 ## Install
 
 There is no Play Store release. Build it:
+
+**Package change in 2.4.0.** The new application id is `com.nazel.downloader`.
+Android treats it as a separate app from the previous `com.howandwhy.howwhydownloader`
+installation, so both icons can appear with the same name during the switch. The
+new app starts with empty private data: paste your cookies into it once again;
+old cookies, state and download history are not migrated. After confirming the
+new app works, uninstall the old app named Nazel whose package id is
+`com.howandwhy.howwhydownloader` (not the new `com.nazel.downloader`). Existing
+media files are left in their original folders.
 
 **On GitHub Actions.** Push to a branch, then run the **Build APK** workflow
 (Actions → Build APK → Run workflow). When it finishes, download the `apk`
@@ -71,6 +80,7 @@ for it, and `main.py` must stay next to it for the same reason.
 | `FOREGROUND_SERVICE_DATA_SYNC` | Android 14+ requires a type for that service; this is the data-transfer type. |
 | `WAKE_LOCK` | keeps the processor on while a download runs with the screen off. |
 | `POST_NOTIFICATIONS` | the service must show a notification while it runs. Android 13+ asks you the first time. |
+| `SYSTEM_ALERT_WINDOW` | reserved for the planned floating share panel; Android still requires a separate user grant. The panel is not wired up yet. |
 
 There is no storage permission: finished files are published through MediaStore,
 and the app's own files live in its private directory.
@@ -80,10 +90,11 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 
 ## Limitations, honestly
 
-- One download at a time. The page shows a progress bar for the current one.
-- If the service process is killed mid-download (aggressive battery managers do
-  this), the row comes back marked failed with a "the download was cut" message.
-  There is no resume.
+- The queue limit is two concurrent downloads. Muxing is serialized and cannot
+  be paused while the muxer is running.
+- A running job recovered after a process restart is marked paused; resume uses
+  yt-dlp's partial-file continuation. Expired signed URLs can still fail and
+  require a fresh scan.
 - Merging needs H.264 video plus AAC audio, both already in MP4. A source that
   only offers WebM/VP9 video is dropped from the video list rather than shipped
   as a silent file.
@@ -91,9 +102,14 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 - YouTube may demand cookies at any time; the app cannot solve a bot check.
 - The APK ships no JavaScript runtime, which yt-dlp needs for full YouTube
   support, so some YouTube qualities may be missing or fail.
-- The app has never been run on a physical phone by its own CI. Everything the
-  release notes claim is read out of the built APK, not off a device. See
-  `docs/ISSUES.md`.
+- Incoming text shares are registered and hand off the extracted URL to the
+  normal scan flow, but the requested floating overlay panel and its dedicated
+  share scan session are not complete. Overlay permission helpers are present;
+  no overlay is shown yet.
+- The notification cancel receiver, orientation, MediaStore open/delete/share,
+  and force-stop partial-file recovery still need physical-phone verification.
+  The app has never been run on a physical phone by its own CI.
+  See `docs/ISSUES.md`.
 - The Termux/desktop mode (`tools/termux-run.sh`) runs the same Python without
   Android, for testing and for phones where installing an APK is not an option.
 
