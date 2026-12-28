@@ -94,12 +94,13 @@ def main(argv):
             "history cleared after the real page loads")
 
     # Forward shares delivered to an already-running activity to the service.
+    # The webview template already declares onNewIntent for its listener list, so
+    # the bridge goes inside that method when it exists: a second declaration does
+    # not compile. It is inserted first in the body, before the template's early
+    # return, so a share is still written when no listener is registered.
     text = activity.read_text()
     if "pending-share.txt" not in text:
-        share_bridge = """
-    @Override
-    protected void onNewIntent(android.content.Intent intent) {
-        super.onNewIntent(intent);
+        share_body = """        super.onNewIntent(intent);
         setIntent(intent);
         if (intent != null && android.content.Intent.ACTION_SEND.equals(intent.getAction())) {
             CharSequence shared = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
@@ -111,15 +112,28 @@ def main(argv):
                 } catch (Exception ignored) { }
             }
         }
-    }
+"""
+        existing = re.search(
+            r"(?m)^[ \t]*(?:@Override[ \t]*\r?\n[ \t]*)?"
+            r"(?:protected|public)[ \t]+void[ \t]+onNewIntent[ \t]*\([^)]*\)[ \t]*\{[ \t]*\r?\n",
+            text)
+        if existing:
+            cut = existing.end()
+            text = text[:cut] + share_body + text[cut:]
+            print("patched activity: share bridge injected into the existing onNewIntent")
+        else:
+            share_bridge = """
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+""" + share_body + """    }
 
 """
-        method_anchor = re.search(r"(?m)^\s*(?:@Override\s*)?\s*public boolean onKeyDown\s*\(", text)
-        if not method_anchor:
-            raise SystemExit("patch anchor missing: activity onKeyDown for onNewIntent")
-        text = text[:method_anchor.start()] + share_bridge + text[method_anchor.start():]
+            method_anchor = re.search(r"(?m)^\s*(?:@Override\s*)?\s*public boolean onKeyDown\s*\(", text)
+            if not method_anchor:
+                raise SystemExit("patch anchor missing: activity onKeyDown for onNewIntent")
+            text = text[:method_anchor.start()] + share_bridge + text[method_anchor.start():]
+            print("patched activity: incoming shares also reach an already-running process")
         activity.write_text(text)
-        print("patched activity: incoming shares also reach an already-running process")
 
     # 4. no blanket cleartext: the network security config decides
     manifest = root / "pythonforandroid/bootstraps/webview/build/templates/AndroidManifest.tmpl.xml"
