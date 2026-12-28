@@ -70,6 +70,9 @@ def _mux_android(video, audio, output):
             index = _track_index(extractor, mime)
             track_format = extractor.getTrackFormat(index)
             extractor.selectTrack(index)
+            # Rewind to the first sync sample: some extractors report no sample
+            # time until they have been positioned explicitly.
+            extractor.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
             # Only the sample time is reliable before the first read; Android
             # returns -1 from getSampleSize() until a sample has been read, so
             # sizes are validated inside the copy loop instead.
