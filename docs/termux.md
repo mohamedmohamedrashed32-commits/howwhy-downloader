@@ -23,11 +23,12 @@ the phone cannot reach the server. Keep the Termux window open while a download
 runs: if Android kills Termux in the background, the download stops. That is a
 limitation of this mode, not of the APK, which uses a foreground service.
 
-Downloads land in `~/storage/downloads/HowWhyDownloader` when you have run
-`termux-setup-storage`, otherwise in `~/Downloads/HowWhyDownloader`.
+Downloads land in `~/storage/downloads/Nazel/Video/` or
+`~/storage/downloads/Nazel/Audio/` when you have run `termux-setup-storage`,
+otherwise in the matching `~/Downloads/Nazel/` subfolders.
 
 Cookies: open the Cookies panel and paste the contents of a `cookies.txt`. The
-text is saved to `~/.howwhy-downloader/cookies.txt`.
+text is saved to `~/.nazel/cookies.txt`.
 
 On a desktop, the same script works if `python3` has `yt-dlp`; set
-`HOWWHY_HOME` to move the app's private files somewhere else.
+`NAZEL_HOME` to move the app's private files somewhere else.

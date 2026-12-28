@@ -124,6 +124,49 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
 | Launch, service, notification, MediaStore, MediaMuxer, wake lock on a phone | Not yet run on a device |
 | YouTube | no JavaScript runtime in the APK; yt-dlp deprecated that mode, so qualities may be missing. Bot checks may also need cookies |
 | Emulator test | restored in 2.3.1 and passing: it builds a small x86_64 app that calls `nazel.muxer.merge` on an Android 30 emulator |
-| Resume after the OS kills a download | not supported; the row shows retry |
-| One download at a time | by design |
+| Resume after process death | implemented in the job model; phone proof with a real `.part` file is still required |
+| Concurrent downloads | bounded to two workers; real-device throughput and merge behavior need verification |
 | Cookies are paste-only | no file picker in the WebView |
+
+
+## 2.4.0 implementation notes (2026-12-28)
+
+- Changed the application id to `com.nazel.downloader`; private data from the
+  previous package is not migrated.
+- Added portrait/landscape support, the Black Obsidian / Smoked Glass page,
+  focus-to-select URL behavior, and `Download/Nazel/{Video,Audio}/` output.
+- Added best-effort determinate notification updates and a persistent published
+  downloads index with open/delete API routes.
+- Added startup milestone logging, a data-URL splash and a shorter service-port
+  polling interval. Device timing measurements are still required.
+- The floating share panel and dedicated share-session format source are still
+  not implemented. Incoming shares currently hand the extracted URL to the
+  ordinary in-app scan flow.
+- Needs a phone: orientation behavior, MediaStore subfolder publication and
+  duplicate naming, open/delete and externally deleted-file detection,
+  notification permission behavior/progress, service behavior after swiping the
+  activity away, and real startup milestone measurements.
+
+
+## 2.4.0 implementation pass — 2026-12-28
+
+- Added durable `jobs.json` records, FIFO queue with `MAX_WORKERS = 2`, per-job
+  persistent folders, per-row progress, a serialized merge lock, and a shared
+  reference-counted wake lock.
+- Added pause/resume/cancel controls. yt-dlp continuation is enabled and paused
+  job folders are retained; process-recovered `running` records become `paused`.
+  Merge itself remains non-pausable.
+- Added authenticated job-list/control routes and UI row controls. Existing API
+  routes and state fields remain unchanged.
+- Added MediaStore URI sharing from the downloads list and an incoming
+  `ACTION_SEND` text/plain intent handoff (including `onNewIntent` for an
+  already-running activity). It queues the extracted URL until the legacy scan
+  slot is free; the requested immediate floating overlay panel and dedicated
+  share session are still outstanding.
+- Added a Java notification receiver and private command-file watcher for
+  cancel-all. The notification action and service restart behavior need a phone.
+- `SYSTEM_ALERT_WINDOW` is declared and permission helpers exist, but no overlay
+  window is created. Do not treat the floating panel as complete.
+- Still needs a phone: force-stop/resume proof with `.part` sizes, concurrent
+  real downloads, MediaStore URI open/delete/share, notification action, share
+  target, orientation, and notification permission denial.
