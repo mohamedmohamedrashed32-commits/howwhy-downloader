@@ -2,18 +2,23 @@
 
     python tools/patch_p4a.py <p4a_dir>
 
-Four changes, all deliberate and recorded in the design:
+The bootstrap, activity and manifest changes are deliberate and recorded in the design:
   1. WebViewLoader neither pings nor navigates. Python binds an ephemeral port
      and is the only thing that calls loadUrl, so no fixed port can be squatted.
   2. Back backgrounds the app: OnBackInvokedCallback on API 33+, onKeyDown below.
   3. History is cleared once the real page has loaded, so the boot URL with its
      token is not left in the back stack.
-  4. The manifest template stops forcing usesCleartextTraffic="true" and points
+  4. The activity forwards ACTION_SEND text to the service-private handoff file,
+     including shares delivered while the activity is already alive.
+  5. The manifest registers the text/plain share target and cancel receiver;
+     buildozer.spec declares SYSTEM_ALERT_WINDOW for the planned overlay.
+  6. The manifest template stops forcing usesCleartextTraffic="true" and points
      at the app's network security config instead, which permits cleartext for
      127.0.0.1 and localhost only. A blanket attribute would let the WebView
      load any http origin.
 """
 import pathlib
+import re
 import sys
 
 LOADER = """package org.kivy.android;
@@ -88,6 +93,34 @@ def main(argv):
                         }""",
             "history cleared after the real page loads")
 
+    # Forward shares delivered to an already-running activity to the service.
+    text = activity.read_text()
+    if "pending-share.txt" not in text:
+        share_bridge = """
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && android.content.Intent.ACTION_SEND.equals(intent.getAction())) {
+            CharSequence shared = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
+            if (shared != null) {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(
+                        new java.io.File(getFilesDir(), "pending-share.txt"), false)) {
+                    out.write(shared.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.getFD().sync();
+                } catch (Exception ignored) { }
+            }
+        }
+    }
+
+"""
+        method_anchor = re.search(r"(?m)^\s*(?:@Override\s*)?\s*public boolean onKeyDown\s*\(", text)
+        if not method_anchor:
+            raise SystemExit("patch anchor missing: activity onKeyDown for onNewIntent")
+        text = text[:method_anchor.start()] + share_bridge + text[method_anchor.start():]
+        activity.write_text(text)
+        print("patched activity: incoming shares also reach an already-running process")
+
     # 4. no blanket cleartext: the network security config decides
     manifest = root / "pythonforandroid/bootstraps/webview/build/templates/AndroidManifest.tmpl.xml"
     text = manifest.read_text()
@@ -101,6 +134,26 @@ def main(argv):
     if 'android:networkSecurityConfig="@xml/network_security_config"' not in text:
         raise SystemExit("manifest does not point at the network security config")
     print("patched manifest: loopback-only cleartext through the security config")
+
+    # Share target and notification-action receiver are additive manifest entries.
+    if "android.intent.action.SEND" not in text:
+        activity_match = re.search(r"<activity\b[^>]*>.*?</activity>", text, re.DOTALL)
+        if not activity_match:
+            raise SystemExit("patch anchor missing: main activity for ACTION_SEND")
+        block = activity_match.group(0)
+        share_filter = "\n            <intent-filter>\n                <action android:name=\"android.intent.action.SEND\" />\n                <category android:name=\"android.intent.category.DEFAULT\" />\n                <data android:mimeType=\"text/plain\" />\n            </intent-filter>\n        "
+        block = block.replace("</activity>", share_filter + "</activity>")
+        text = text[:activity_match.start()] + block + text[activity_match.end():]
+    if "com.nazel.downloader.CancelDownloadReceiver" not in text:
+        receiver = "\n        <receiver android:name=\"com.nazel.downloader.CancelDownloadReceiver\" android:exported=\"false\">\n            <intent-filter><action android:name=\"com.nazel.downloader.CANCEL_DOWNLOADS\" /></intent-filter>\n        </receiver>\n        "
+        if "</application>" not in text:
+            raise SystemExit("patch anchor missing: application closing tag")
+        text = text.replace("</application>", receiver + "</application>", 1)
+    manifest.write_text(text)
+    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver"):
+        if marker not in text:
+            raise SystemExit("manifest patch missing marker: " + marker)
+    print("patched manifest: share target and notification cancel receiver")
 
     text = activity.read_text()
     for marker in ("OnBackInvokedCallback", "moveTaskToBack(true)", "clearHistory()"):

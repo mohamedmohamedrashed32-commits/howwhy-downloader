@@ -31,12 +31,10 @@ DEMO = """
 (function () {
   function rows(list) {
     return list.map(function (row) {
-      return '<div class="item idle" data-id="' + row[0] + '">' +
-             '<span class="fill" aria-hidden="true"></span>' +
+      return '<div class="item" data-id="' + row[0] + '">' +
              '<div class="text"><div class="title">' + row[1] + '</div>' +
              '<div class="meta">' + row[2] + '</div></div>' +
-             '<button class="go" type="button"><span class="ico" aria-hidden="true"></span>' +
-             '<span class="label">تحميل</span></button></div>';
+             '<button class="go hot">تحميل</button></div>';
     }).join('');
   }
   var video = __VIDEO__;
@@ -48,43 +46,32 @@ DEMO = """
   document.getElementById('count-video').textContent = String(video.length);
   document.getElementById('count-audio').textContent = String(audio.length);
   document.getElementById('url').value = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
-  document.getElementById('media-title').textContent =
-    'إزاي بتشتغل فلاتر المياه في البيت؟ الحلقة الكاملة بالشرح خطوة بخطوة';
-  document.getElementById('title-strip').classList.remove('hidden');
-  document.getElementById('cookie-status').textContent = 'مفيش كوكيز محفوظة';
-  var status = document.getElementById('status');
-  var statusText = document.getElementById('status-text');
+  document.getElementById('status').textContent = 'اتعرف على 8 جودات. اختار من القايمتين.';
   var bar = document.getElementById('bar');
-  var pct = document.getElementById('pct');
-  statusText.textContent = 'اتعرف على 8 جودات. اختار من القايمتين.';
-  status.classList.remove('hidden');
+  var status = document.getElementById('status');
   function wire(box) {
     Array.prototype.forEach.call(box.querySelectorAll('.item'), function (item) {
       var go = item.querySelector('.go');
-      var label = go.querySelector('.label');
       go.addEventListener('click', function () {
-        if (item.classList.contains('active') || item.classList.contains('done')) { return; }
+        if (go.disabled) { return; }
         var title = item.querySelector('.title').textContent;
         var percent = 1;
-        item.className = 'item active';
-        go.querySelector('.ico').classList.add('hidden');
-        go.setAttribute('dir', 'ltr');
-        label.textContent = '1%';
-        statusText.textContent = 'بيتحمل: ' + title;
+        item.classList.add('active');
+        go.className = 'go hot';
+        go.disabled = true;
+        go.textContent = '1%';
+        status.textContent = 'بيتحمل: ' + title;
         var timer = setInterval(function () {
           percent = Math.min(100, percent + 4);
-          label.textContent = Math.round(percent) + '%';
-          pct.textContent = Math.round(percent) + '%';
+          go.textContent = Math.round(percent) + '%';
           bar.style.width = percent + '%';
-          item.querySelector('.fill').style.width = percent + '%';
           if (percent >= 100) {
             clearInterval(timer);
-            item.className = 'item done';
-            go.removeAttribute('dir');
-            go.querySelector('.ico').classList.remove('hidden');
-            label.textContent = 'تم';
-            item.querySelector('.fill').style.width = '0%';
-            statusText.textContent = 'تم التحميل في: Downloads/HowWhyDownloader';
+            item.classList.remove('active');
+            item.classList.add('done');
+            go.className = 'go ok';
+            go.textContent = 'تم';
+            status.textContent = 'تم التحميل في: Downloads/Nazel/Video';
           }
         }, 240);
       });
