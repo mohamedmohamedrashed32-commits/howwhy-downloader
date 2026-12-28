@@ -7,6 +7,7 @@ need later; framework classes (android.*) can be loaded from any thread.
 import mimetypes
 import os
 import shutil
+import threading
 from urllib.parse import quote
 
 from . import config
@@ -22,6 +23,9 @@ MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
 _activity_class = None
 _context = None
 _service = None
+_wake_lock = None
+_wake_lock_refs = 0
+_wake_lock_guard = threading.RLock()
 
 
 def _autoclass(name):
@@ -67,6 +71,18 @@ def show_error(text):
     load_url("data:text/html;charset=utf-8," + quote(page))
 
 
+def show_splash():
+    """Paint a tiny local splash before Python waits for the service port."""
+    page = ("<meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+            "<body style='margin:0;background:#050506;color:#f5f5f7;display:grid;"
+            "place-items:center;height:100vh;font:700 24px sans-serif'>نازل</body>")
+    try:
+        from urllib.parse import quote
+        load_url("data:text/html;charset=utf-8," + quote(page))
+    except Exception as error:
+        log("splash failed: %r" % (error,))
+
+
 def ask_notification_permission():
     try:
         from android.permissions import Permission, request_permissions
@@ -87,6 +103,35 @@ def start_service():
 
 
 # ----- service process
+def _add_cancel_action(builder):
+    """Attach the service-safe cancel broadcast to a notification."""
+    try:
+        Intent = _autoclass("android.content.Intent")
+        PendingIntent = _autoclass("android.app.PendingIntent")
+        context = _service
+        intent = Intent("com.nazel.downloader.CANCEL_DOWNLOADS")
+        intent.setClassName(context, context.getPackageName() + ".CancelDownloadReceiver")
+        pending = PendingIntent.getBroadcast(
+            context, 71, intent,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+        builder.addAction(_service.getApplicationInfo().icon, "إلغاء", pending)
+    except Exception as error:
+        log("notification cancel action unavailable: %r" % (error,))
+
+
+def _add_launch_intent(builder):
+    try:
+        PendingIntent = _autoclass("android.app.PendingIntent")
+        launch = _service.getPackageManager().getLaunchIntentForPackage(
+            _service.getPackageName())
+        if launch is not None:
+            builder.setContentIntent(PendingIntent.getActivity(
+                _service, 0, launch,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+    except Exception as error:
+        log("notification launch intent unavailable: %r" % (error,))
+
+
 def post_notification(text):
     """Replace p4a's invisible notification with a visible, silent one.
 
@@ -100,7 +145,6 @@ def post_notification(text):
         Manager = _autoclass("android.app.NotificationManager")
         Channel = _autoclass("android.app.NotificationChannel")
         Builder = _autoclass("android.app.Notification$Builder")
-        PendingIntent = _autoclass("android.app.PendingIntent")
         manager = _service.getSystemService(Context.NOTIFICATION_SERVICE)
         manager.createNotificationChannel(
             Channel(CHANNEL_ID, "نازل", Manager.IMPORTANCE_LOW))
@@ -109,42 +153,151 @@ def post_notification(text):
         builder.setContentText(text)
         builder.setSmallIcon(_service.getApplicationInfo().icon)
         builder.setOngoing(True)
-        launch = _service.getPackageManager().getLaunchIntentForPackage(
-            _service.getPackageName())
-        builder.setContentIntent(PendingIntent.getActivity(
-            _service, 0, launch,
-            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+        builder.setOnlyAlertOnce(True)
+        _add_cancel_action(builder)
+        builder.setProgress(100, 0, False)
+        _add_launch_intent(builder)
         _service.startForeground(NOTIFICATION_ID, builder.build())
     except Exception as error:
         log("could not post the service notification: %r" % (error,))
 
 
+def update_notification(text, percent=None, finished=False):
+    """Silently update the service notification; never let this affect a job."""
+    if _service is None:
+        return
+    try:
+        Context = _autoclass("android.content.Context")
+        Manager = _autoclass("android.app.NotificationManager")
+        Builder = _autoclass("android.app.Notification$Builder")
+        manager = _service.getSystemService(Context.NOTIFICATION_SERVICE)
+        builder = Builder(_service, CHANNEL_ID)
+        builder.setContentTitle("نازل")
+        builder.setContentText(str(text))
+        builder.setSmallIcon(_service.getApplicationInfo().icon)
+        builder.setOnlyAlertOnce(True)
+        if not finished:
+            _add_cancel_action(builder)
+        _add_launch_intent(builder)
+        builder.setOngoing(not finished)
+        if percent is None:
+            builder.setProgress(0, 0, False)
+        else:
+            value = max(0, min(100, int(percent)))
+            builder.setProgress(100, value, False)
+        manager.notify(NOTIFICATION_ID, builder.build())
+    except Exception as error:
+        log("notification update failed: %r" % (error,))
+
+
 # ----- either process, any thread
+class _WakeLease:
+    def __init__(self):
+        self.released = False
+
+
 def acquire_wake_lock():
-    """Keep the CPU on while a download runs with the screen off."""
+    """Hold one shared partial wake lock while at least one job is running."""
+    global _wake_lock, _wake_lock_refs
     if _context is None:
         return None
     try:
-        Context = _autoclass("android.content.Context")
-        PowerManager = _autoclass("android.os.PowerManager")
-        power = _context.getSystemService(Context.POWER_SERVICE)
-        lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nazel:download")
-        lock.acquire(WAKE_LOCK_MS)
-        return lock
+        with _wake_lock_guard:
+            if _wake_lock is None or not _wake_lock.isHeld():
+                Context = _autoclass("android.content.Context")
+                PowerManager = _autoclass("android.os.PowerManager")
+                power = _context.getSystemService(Context.POWER_SERVICE)
+                _wake_lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nazel:downloads")
+                _wake_lock.acquire(WAKE_LOCK_MS)
+            _wake_lock_refs += 1
+            return _WakeLease()
     except Exception as error:
         log("no wake lock: %r" % (error,))
         return None
 
 
-def release_wake_lock(lock):
+def release_wake_lock(lease):
+    global _wake_lock, _wake_lock_refs
     try:
-        if lock is not None and lock.isHeld():
-            lock.release()
+        if lease is None:
+            return
+        with _wake_lock_guard:
+            if lease.released:
+                return
+            lease.released = True
+            _wake_lock_refs = max(0, _wake_lock_refs - 1)
+            if _wake_lock_refs == 0 and _wake_lock is not None:
+                if _wake_lock.isHeld():
+                    _wake_lock.release()
+                _wake_lock = None
     except Exception as error:
         log("wake lock release failed: %r" % (error,))
 
 
-def save_to_downloads(source):
+
+def share_content_uri(uri, mime="*/*"):
+    """Share a MediaStore item without exposing a filesystem path."""
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Intent = _autoclass("android.content.Intent")
+    Uri = _autoclass("android.net.Uri")
+    intent = Intent(Intent.ACTION_SEND)
+    intent.setType(str(mime or "*/*"))
+    intent.putExtra(Intent.EXTRA_STREAM, Uri.parse(str(uri)))
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    chooser = Intent.createChooser(intent, "مشاركة الملف")
+    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    _context.startActivity(chooser)
+
+
+def get_shared_text():
+    """Read ACTION_SEND text/plain from the activity's launch intent."""
+    if _activity_class is None or _activity_class.mActivity is None:
+        return ""
+    try:
+        Intent = _autoclass("android.content.Intent")
+        intent = _activity_class.mActivity.getIntent()
+        if intent is None or intent.getAction() != Intent.ACTION_SEND:
+            return ""
+        value = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+        if value is None:
+            value = intent.getStringExtra(Intent.EXTRA_TEXT)
+        return str(value or "")
+    except Exception as error:
+        log("could not read shared text: %r" % (error,))
+        return ""
+
+
+def can_draw_overlays():
+    if _context is None:
+        return False
+    try:
+        Settings = _autoclass("android.provider.Settings")
+        return bool(Settings.canDrawOverlays(_context))
+    except Exception as error:
+        log("overlay permission check failed: %r" % (error,))
+        return False
+
+
+def request_overlay_permission():
+    if _context is None:
+        return False
+    try:
+        Settings = _autoclass("android.provider.Settings")
+        Intent = _autoclass("android.content.Intent")
+        Uri = _autoclass("android.net.Uri")
+        if can_draw_overlays():
+            return True
+        intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + str(_context.getPackageName())))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        _context.startActivity(intent)
+        return False
+    except Exception as error:
+        log("could not open overlay settings: %r" % (error,))
+        return False
+
+def save_to_downloads(source, kind="video"):
     """Copy a finished file into Download/ through MediaStore (no permission)."""
     if _context is None:
         raise OSError("Android context is not ready")
@@ -152,10 +305,39 @@ def save_to_downloads(source):
     Downloads = _autoclass("android.provider.MediaStore$Downloads")
     resolver = _context.getContentResolver()
     values = ContentValues()
-    values.put("_display_name", source.name)
+    relative_path = "Download/%s/%s/" % (
+        config.DOWNLOAD_FOLDER, "Audio" if kind == "audio" else "Video")
+    display_name = source.name
+    # MediaStore can contain duplicate display names; choose a free name before
+    # inserting so the app never relies on provider-specific collision policy.
+    cursor = None
+    try:
+        cursor = resolver.query(Downloads.EXTERNAL_CONTENT_URI, ["_display_name"],
+                                "relative_path = ?", [relative_path], None)
+        existing = set()
+        if cursor is not None and cursor.moveToFirst():
+            count = max(0, int(cursor.getCount()))
+            for index in range(count):
+                existing.add(str(cursor.getString(0)))
+                if index + 1 < count:
+                    cursor.moveToNext()
+        stem, suffix, number = source.stem, source.suffix, 2
+        while display_name in existing:
+            display_name = "%s (%d)%s" % (stem, number, suffix)
+            number += 1
+    except Exception as error:
+        log("MediaStore duplicate-name lookup failed: %r" % (error,))
+        display_name = source.name
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+    values.put("_display_name", display_name)
     values.put("mime_type", MIME.get(source.suffix.lower())
                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
-    values.put("relative_path", "Download/%s/" % config.DOWNLOAD_FOLDER)
+    values.put("relative_path", relative_path)
     values.put("is_pending", "1")
     uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
     if uri is None:
@@ -170,6 +352,64 @@ def save_to_downloads(source):
         values.put("is_pending", "0")
         if resolver.update(uri, values, None, None) != 1:
             raise OSError("Android could not finish publishing the download")
+        display_name = source.name
+        try:
+            cursor = resolver.query(uri, None, None, None, None)
+            if cursor is not None:
+                try:
+                    if cursor.moveToFirst():
+                        index = int(cursor.getColumnIndex("_display_name"))
+                        if index >= 0:
+                            display_name = str(cursor.getString(index))
+                finally:
+                    cursor.close()
+        except Exception as error:
+            # A display-name lookup is advisory; a completed MediaStore write wins.
+            log("could not resolve MediaStore display name: %r" % (error,))
+        return {"uri": str(uri), "display_name": display_name,
+                "mime": MIME.get(source.suffix.lower()) or
+                        mimetypes.guess_type(source.name)[0] or "application/octet-stream"}
     except Exception:
         resolver.delete(uri, None, None)
         raise
+
+
+def open_content_uri(uri, mime="*/*"):
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Intent = _autoclass("android.content.Intent")
+    Uri = _autoclass("android.net.Uri")
+    intent = Intent(Intent.ACTION_VIEW)
+    intent.setDataAndType(Uri.parse(str(uri)), str(mime or "*/*"))
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    _context.startActivity(intent)
+
+
+def content_uri_exists(uri):
+    if _context is None:
+        return False
+    try:
+        Uri = _autoclass("android.net.Uri")
+        cursor = _context.getContentResolver().query(Uri.parse(str(uri)), None, None, None, None)
+        if cursor is None:
+            return False
+        try:
+            return bool(cursor.moveToFirst())
+        finally:
+            cursor.close()
+    except Exception as error:
+        log("MediaStore existence check failed: %r" % (error,))
+        return False
+
+
+def delete_content_uri(uri):
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Uri = _autoclass("android.net.Uri")
+    Downloads = _autoclass("android.provider.MediaStore$Downloads")
+    resolver = _context.getContentResolver()
+    deleted = resolver.delete(Uri.parse(str(uri)), None, None)
+    if int(deleted) == 0:
+        raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
+    return int(deleted)

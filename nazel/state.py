@@ -6,7 +6,7 @@ from . import files
 
 STATE_FILE = "state.json"
 ROW_FIELDS = ("id", "label", "meta", "state", "percent")
-INTERRUPTED = "التحميل اللي كان شغال اتقطع. جرّب تاني."
+INTERRUPTED = "التحميل اللي كان شغال اتقطع؛ تقدر تستكمله من نفس المكان."
 
 
 class State:
@@ -75,7 +75,8 @@ class State:
             video, audio = [], []
             for row in self.rows:
                 target = audio if row["kind"] == "audio" else video
-                target.append({name: row[name] for name in ROW_FIELDS})
+                item = {name: row[name] for name in ROW_FIELDS}
+                target.append(item)
             return {
                 "version": self.version, "busy": self.busy, "status": self.status,
                 "status_bad": self.status_bad, "progress": self.progress,

@@ -7,10 +7,11 @@ the cookie; the page's JavaScript never sees either.
 import json
 import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, cookies
+from . import config, cookies, downloads, android
 from .logs import log
 
 MAX_BODY = 1024 * 1024
@@ -70,6 +71,20 @@ class Handler(BaseHTTPRequestHandler):
         return any(self._same(p.strip()[len(prefix):])
                    for p in parts if p.strip().startswith(prefix))
 
+    def _consume_pending_share(self):
+        # Preserve the handoff while another scan/download owns the legacy
+        # single scan slot. It will be consumed on the next long-poll turn.
+        if self.server.engine.state.busy:
+            return
+        pending_share = config.files_dir() / "pending-share.txt"
+        try:
+            shared_text = pending_share.read_text(encoding="utf-8")
+            if shared_text:
+                pending_share.write_text("", encoding="utf-8")
+                self.server.engine.scan(shared_text)
+        except OSError:
+            pass
+
     def do_GET(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
@@ -83,8 +98,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse()
         state = self.server.engine.state
         if url.path == "/api/state":
+            self._consume_pending_share()
+            if not getattr(self.server, "first_state_seen", False):
+                self.server.first_state_seen = True
+                log("milestone first-api-state %.3f" % time.monotonic())
             return self._json(state.snapshot())
+        if url.path == "/api/jobs":
+            return self._json({"jobs": state_engine_jobs(self.server.engine)})
+        if url.path == "/api/downloads":
+            records = downloads.list_downloads()
+            for record in records:
+                if config.IS_ANDROID:
+                    record["missing"] = not android.content_uri_exists(record.get("uri", ""))
+                else:
+                    from pathlib import Path
+                    record["missing"] = not Path(record.get("path", "")).is_file()
+            return self._json({"downloads": records})
         if url.path == "/api/wait":
+            self._consume_pending_share()
             try:
                 since = int(query.get("since", ["-1"])[0])
                 timeout = float(query.get("timeout", ["20"])[0])
@@ -124,14 +155,79 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"accepted": engine.scan(str(payload.get("url", "")))})
         if path == "/api/download":
             return self._json({"accepted": engine.download(str(payload.get("id", "")))})
+        if path == "/api/jobs/pause":
+            return self._json({"accepted": engine.pause(str(payload.get("id", "")))})
+        if path == "/api/jobs/resume":
+            return self._json({"accepted": engine.resume(str(payload.get("id", "")))})
+        if path == "/api/jobs/cancel":
+            return self._json({"accepted": engine.cancel(str(payload.get("id", "")))})
         if path == "/api/cookies":
             return self._json({"saved": cookies.save(engine.state, str(payload.get("text", "")))})
         if path == "/api/cookies/clear":
             return self._json({"cleared": cookies.clear(engine.state)})
+        if path == "/api/downloads/open":
+            record = downloads.get(str(payload.get("id", "")))
+            if record is None:
+                return self._json({"opened": False, "error": "الملف مش موجود في السجل"})
+            try:
+                if config.IS_ANDROID:
+                    if not android.content_uri_exists(record["uri"]):
+                        raise OSError("الملف اتمسح من خارج التطبيق")
+                    android.open_content_uri(record["uri"], record.get("mime", "*/*"))
+                else:
+                    import webbrowser
+                    from pathlib import Path
+                    target = Path(record.get("path", ""))
+                    if not target.is_file():
+                        raise OSError("الملف اتمسح من خارج التطبيق")
+                    webbrowser.open(target.resolve().as_uri())
+                return self._json({"opened": True})
+            except Exception as error:
+                return self._json({"opened": False, "error": str(error)[:180]})
+        if path == "/api/downloads/share":
+            record = downloads.get(str(payload.get("id", "")))
+            if record is None:
+                return self._json({"shared": False, "error": "الملف مش موجود في السجل"})
+            try:
+                if config.IS_ANDROID:
+                    if not android.content_uri_exists(record["uri"]):
+                        raise OSError("الملف اتمسح من خارج التطبيق")
+                    android.share_content_uri(record["uri"], record.get("mime", "*/*"))
+                else:
+                    return self._json({"shared": False, "error": "المشاركة متاحة على أندرويد فقط"})
+                return self._json({"shared": True})
+            except Exception as error:
+                return self._json({"shared": False, "error": str(error)[:180]})
+        if path == "/api/downloads/delete":
+            record = downloads.get(str(payload.get("id", "")))
+            if record is None:
+                return self._json({"deleted": False, "error": "الملف مش موجود في السجل"})
+            try:
+                if config.IS_ANDROID:
+                    android.delete_content_uri(record["uri"])
+                else:
+                    from pathlib import Path
+                    target = Path(record.get("path", ""))
+                    if not target.is_file():
+                        raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
+                    target.unlink()
+                downloads.remove(record["id"])
+                return self._json({"deleted": True})
+            except Exception as error:
+                return self._json({"deleted": False, "error": str(error)[:180]})
+        if path == "/api/metrics":
+            name = str(payload.get("milestone", ""))[:64]
+            if name == "first-paint":
+                log("milestone first-paint %.3f" % time.monotonic())
+            return self._json({"logged": True})
         if path == "/api/js-error":
             log("page error: " + str(payload.get("message"))[:2000])
             return self._json({"logged": True})
         return self._send(404, "not found")
+
+
+def state_engine_jobs(engine):
+    return engine.list_jobs()
 
 
 class Server(ThreadingHTTPServer):
@@ -140,6 +236,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, engine, token, port):
         self.engine = engine
         self.token = token
+        self.first_state_seen = False
         super().__init__(("127.0.0.1", port), Handler)
 
     @property

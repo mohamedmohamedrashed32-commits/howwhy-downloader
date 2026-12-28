@@ -1,0 +1,93 @@
+"""Durable download-job records and restart reconciliation."""
+import json
+import threading
+import time
+import uuid
+
+from . import files
+
+STORE_FILE = "jobs.json"
+STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
+FIELDS = ("id", "url", "format_id", "audio_format_id", "kind", "folder",
+          "state", "bytes", "percent", "error", "published_uri",
+          "created_at", "updated_at", "phase")
+
+
+class JobStore:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._jobs = {}
+        self.load()
+
+    def load(self):
+        try:
+            raw = json.loads(files.read_private(STORE_FILE) or "[]")
+            if not isinstance(raw, list):
+                raw = []
+        except (ValueError, TypeError):
+            raw = []
+        with self._lock:
+            self._jobs = {}
+            for item in raw:
+                required = tuple(k for k in FIELDS if k != "phase")
+                if not isinstance(item, dict) or not all(k in item for k in required):
+                    continue
+                job = {k: item.get(k) for k in FIELDS}
+                job["phase"] = job.get("phase") or "queued"
+                if job["state"] not in STATES:
+                    continue
+                # A process death cannot leave a live worker. Keep its partials.
+                if job["state"] == "running":
+                    job["state"] = "paused"
+                    job["error"] = "اتوقف التطبيق؛ تقدر تكمل التحميل."
+                self._jobs[job["id"]] = job
+            self._write_locked()
+
+    def _write_locked(self):
+        files.write_private(STORE_FILE,
+                            json.dumps(list(self._jobs.values()), ensure_ascii=False))
+
+    def create(self, url, row, folder):
+        now = int(time.time())
+        job = {
+            "id": uuid.uuid4().hex, "url": str(url),
+            "format_id": str(row.get("id", "")),
+            "audio_format_id": str(row.get("audio_id", "")),
+            "kind": str(row.get("kind", "video")), "folder": str(folder),
+            "state": "queued", "bytes": 0, "percent": 0,
+            "error": "", "published_uri": "", "created_at": now,
+            "updated_at": now, "phase": "queued",
+        }
+        with self._lock:
+            self._jobs[job["id"]] = job
+            self._write_locked()
+        return dict(job)
+
+    def update(self, job_id, **changes):
+        with self._lock:
+            job = self._jobs.get(str(job_id))
+            if job is None:
+                return None
+            if "state" in changes and changes["state"] not in STATES:
+                raise ValueError("invalid job state")
+            job.update(changes)
+            job["updated_at"] = int(time.time())
+            self._write_locked()
+            return dict(job)
+
+    def get(self, job_id):
+        with self._lock:
+            item = self._jobs.get(str(job_id))
+            return dict(item) if item else None
+
+    def list(self):
+        with self._lock:
+            return [dict(x) for x in sorted(self._jobs.values(),
+                    key=lambda item: item["created_at"])]
+
+    def remove(self, job_id):
+        with self._lock:
+            if self._jobs.pop(str(job_id), None) is None:
+                return False
+            self._write_locked()
+            return True
