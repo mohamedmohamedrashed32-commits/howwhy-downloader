@@ -144,6 +144,38 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: 0 0 auto;
          animation: pulse 1.1s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { opacity: .3 } 50% { opacity: 1 } }
+
+  /* Wide, short screen: the app is locked to landscape, so put the two lists
+     side by side and let each one scroll on its own. */
+  @media (min-width: 620px) and (orientation: landscape) {
+    body { padding: 10px 12px; height: 100%; }
+    .wrap {
+      max-width: none; margin: 0; height: calc(100vh - 20px);
+      display: grid; gap: 10px;
+      grid-template-columns: minmax(210px, .85fr) 1fr 1fr;
+      grid-template-rows: auto auto auto 1fr;
+      grid-template-areas:
+        "head video audio"
+        "input video audio"
+        "offline video audio"
+        "cookies video audio";
+    }
+    header { grid-area: head; padding: 0 2px; }
+    h1 { font-size: 18px; }
+    header p { margin-top: 2px; font-size: 12px; }
+    #scan-panel { grid-area: input; }
+    #offline { grid-area: offline; position: static; }
+    #panel-video { grid-area: video; }
+    #panel-audio { grid-area: audio; }
+    #panel-cookies { grid-area: cookies; min-height: 0; overflow-y: auto; }
+    #panel-video, #panel-audio { min-height: 0; display: flex; flex-direction: column; }
+    #panel-video .items, #panel-audio .items {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    }
+    #scan-panel input[type=url] { padding: 11px; }
+    #scan-panel button { padding: 10px 14px; }
+    #panel-cookies textarea { min-height: 64px; }
+  }
 </style>
 </head>
 <body>
@@ -155,7 +187,7 @@
 
   <div id="offline" class="offline hidden"><span class="dot"></span><span>مفيش اتصال بالسيرفر، بيحاول تاني</span></div>
 
-  <section class="glass">
+  <section class="glass" id="scan-panel">
     <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://…">
     <div class="row" style="margin-top:10px">
       <button id="scan" class="primary">فحص</button>
@@ -164,7 +196,7 @@
     <div class="status" id="status"></div>
   </section>
 
-  <section class="glass">
+  <section class="glass" id="panel-video">
     <div class="list-head">
       <h2>فيديو</h2>
       <span class="sub">بالصوت، ملف واحد</span>
@@ -173,7 +205,7 @@
     <div class="items" id="video"><div class="empty">لسه مفيش جودات. الصق رابط وابدأ الفحص.</div></div>
   </section>
 
-  <section class="glass">
+  <section class="glass" id="panel-audio">
     <div class="list-head">
       <h2>صوت</h2>
       <span class="sub">بدون فيديو</span>
@@ -182,7 +214,7 @@
     <div class="items" id="audio"><div class="empty">لسه مفيش جودات. الصق رابط وابدأ الفحص.</div></div>
   </section>
 
-  <section class="glass">
+  <section class="glass" id="panel-cookies">
     <div class="row">
       <button id="cookie-toggle">كوكيز</button>
     </div>
