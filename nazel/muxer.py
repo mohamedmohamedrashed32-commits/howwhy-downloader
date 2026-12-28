@@ -70,7 +70,10 @@ def _mux_android(video, audio, output):
             index = _track_index(extractor, mime)
             track_format = extractor.getTrackFormat(index)
             extractor.selectTrack(index)
-            if extractor.getSampleTime() < 0 or extractor.getSampleSize() <= 0:
+            # Only the sample time is reliable before the first read; Android
+            # returns -1 from getSampleSize() until a sample has been read, so
+            # sizes are validated inside the copy loop instead.
+            if extractor.getSampleTime() < 0:
                 raise OSError("التراك مفيهوش عينات صالحة")
             tracks.append((extractor, track_format, mime))
 
