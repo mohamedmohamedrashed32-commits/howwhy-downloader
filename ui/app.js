@@ -1,15 +1,17 @@
 (function () {
   'use strict';
   var EMPTY = 'لسه مفيش جودات. الصق رابط وابدأ الفحص.';
-  var seen = -1;       // last state version painted
-  var serverUrl = '';  // last url the server reported
+  var seen = -1;
+  var serverUrl = '';
   var previousDone = 0;
-  var jobsByFormat = {};
+  var jobsByFormat = Object.create(null);
+  var inputTimer = 0;
+  var currentScreen = 'download';
   var $ = function (id) { return document.getElementById(id); };
 
   function reportError(message) {
-    fetch('/api/js-error', { method: 'POST', body: JSON.stringify({ message: String(message) }) })
-      .catch(function () {});
+    fetch('/api/js-error', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ message: String(message) }) }).catch(function () {});
   }
   window.onerror = function (message, source, line) { reportError(message + ' @' + line); };
   window.onunhandledrejection = function (event) { reportError(event.reason); };
@@ -20,24 +22,13 @@
   }
 
   function post(path, payload) {
-    return fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload || {})
-    }).then(function (r) {
-      if (!r.ok) { throw new Error('status ' + r.status); }
-      return r.json();
-    }).then(function (data) {
-      var message = '';
-      if (data.accepted === false) { message = 'في عملية شغالة دلوقتي أو الاختيار مش متاح.'; }
-      else if (data.saved === false) { message = 'مقدرتش أحفظ الكوكيز. راجع النص وحاول تاني.'; }
-      else if (data.cleared === false) { message = 'مقدرتش أمسح الكوكيز.'; }
-      else if (data.opened === false || data.deleted === false) { message = data.error || 'العملية ماكملتش.'; }
-      $('feedback').textContent = message;
-      if (path.indexOf('/api/jobs/') === 0) { refreshJobs(); }
-      return data;
-    }).catch(function () {
+    return fetch(path, { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload || {}) }).then(function (response) {
+      if (!response.ok) { throw new Error('HTTP ' + response.status); }
+      return response.json();
+    }).catch(function (error) {
       setStatus('الطلب ماوصلش، جرّب تاني', true);
+      return { error: 'تعذر الاتصال بالتطبيق: ' + String(error.message || error) };
     });
   }
 
@@ -47,198 +38,301 @@
     if (parent) { parent.appendChild(node); }
     return node;
   }
+  function setText(node, value) {
+    value = String(value == null ? '' : value);
+    if (node.textContent !== value) { node.textContent = value; }
+  }
+  function jobKey(url, id) { return String(url || '') + '\u0000' + String(id || ''); }
+  function jobFor(url, id) { return jobsByFormat[jobKey(url, id)] || null; }
 
-  function rowNode(id) {
+  function rowNode(row) {
     var item = element('div', 'item');
-    item.setAttribute('data-id', id);
+    item.setAttribute('data-id', row.id);
     var text = element('div', 'text', item);
     element('div', 'title', text);
     element('div', 'meta', text);
-    element('button', 'go', item).addEventListener('click', function () {
+    var go = element('button', 'go', item);
+    go.type = 'button';
+    go.addEventListener('click', function () {
       var state = item.getAttribute('data-state');
-      var jobId = jobsByFormat[id] ? jobsByFormat[id].id : '';
-      if (this.getAttribute('aria-disabled') === 'true') { return; }
-      if (state === 'active' || state === 'queued') { if (jobId) { post('/api/jobs/pause', { id: jobId }); } return; }
-      if (state === 'paused' && jobId) { post('/api/jobs/resume', { id: jobId }); return; }
-      if (state !== 'done') { post('/api/download', { id: id }); }
+      var id = item.getAttribute('data-id');
+      var jobId = item.getAttribute('data-job-id');
+      if (state === 'active' || state === 'queued') {
+        if (jobId) { post('/api/jobs/pause', {id: jobId}).then(refreshAll); }
+      } else if (state === 'paused') {
+        if (jobId) { post('/api/jobs/resume', {id: jobId}).then(refreshAll); }
+      } else if (state !== 'done') {
+        post('/api/download', {id: id}).then(refreshAll);
+      }
     });
     var cancel = element('button', 'cancel-go', item);
+    cancel.type = 'button';
     cancel.textContent = '×';
     cancel.setAttribute('aria-label', 'إلغاء التحميل');
     cancel.addEventListener('click', function () {
-      var jobId = jobsByFormat[id] ? jobsByFormat[id].id : '';
-      if (jobId) { post('/api/jobs/cancel', { id: jobId }); }
+      var jobId = item.getAttribute('data-job-id');
+      if (!jobId) { return; }
+      cancel.textContent = '…';
+      post('/api/jobs/cancel', {id: jobId}).then(function (data) {
+        cancel.textContent = '×';
+        if (data.accepted === false) { setStatus(data.error || 'مقدرش ألغي العملية دلوقتي', true); }
+        refreshAll();
+      });
     });
     return item;
   }
 
-  function setText(node, value) {
-    if (node.textContent !== value) { node.textContent = value; }
-  }
-
-  function paintRow(item, row, busy) {
-    var looks = {
-      active: [jobsByFormat[row.id] && jobsByFormat[row.id].phase === 'merging' ? 'go' : 'go hot', jobsByFormat[row.id] && jobsByFormat[row.id].phase === 'merging' ? 'بيدمج' : Math.round(row.percent) + '%'],
-      paused: ['go bad', 'استكمال'],
-      done: ['go ok', 'تم'],
-      failed: ['go bad', 'تاني'],
-      cancelled: ['go', 'تحميل'],
-      queued: ['go hot', 'في الانتظار'],
-      idle: ['go hot', 'تحميل']
+  function paintRow(item, row, url) {
+    var job = jobFor(url, row.id);
+    var merging = !!(job && job.phase === 'merging');
+    var labels = {
+      active: [merging ? 'go' : 'go hot', merging ? 'بيدمج' : Math.round(row.percent) + '%'],
+      paused: ['go bad', 'استكمال'], done: ['go ok', 'تم'],
+      failed: ['go bad', 'تاني'], cancelled: ['go hot', 'تحميل'],
+      queued: ['go hot', 'في الانتظار'], idle: ['go hot', 'تحميل']
     };
-    var look = looks[row.state] || looks.idle;
-    var go = item.querySelector('.go');
-    var cancel = item.querySelector('.cancel-go');
+    var look = labels[row.state] || labels.idle;
     item.className = 'item ' + row.state;
     item.setAttribute('data-state', row.state);
-    item.setAttribute('data-job-id', jobsByFormat[row.id] ? jobsByFormat[row.id].id : '');
-    item.style.setProperty('--progress', (row.state === 'active' || row.state === 'paused' ? Math.max(0, Math.min(100, row.percent)) : 0) + '%');
+    item.setAttribute('data-job-id', job ? job.id : (row.job_id || ''));
+    item.style.setProperty('--progress', (row.state === 'active' || row.state === 'paused' ?
+      Math.max(0, Math.min(100, row.percent)) : 0) + '%');
     setText(item.querySelector('.title'), row.label);
     setText(item.querySelector('.meta'), row.meta);
+    var go = item.querySelector('.go');
     setText(go, look[1]);
     go.className = look[0];
-    go.setAttribute('aria-disabled', row.state === 'done' || (busy && row.state === 'idle') || (row.state === 'active' && jobsByFormat[row.id] && jobsByFormat[row.id].phase === 'merging') ? 'true' : 'false');
-    cancel.classList.toggle('hidden', !jobsByFormat[row.id] || ['done', 'failed', 'cancelled'].indexOf(row.state) >= 0);
+    go.disabled = row.state === 'done' || merging;
+    var cancel = item.querySelector('.cancel-go');
+    cancel.classList.toggle('hidden', !job || ['done','failed','cancelled','paused'].indexOf(row.state) >= 0);
   }
 
-  // Nodes are updated in place: rebuilding the list would swallow taps.
-  function renderList(box, rows, counter, busy) {
-    var existing = {};
+  function renderList(box, rows, counter, url) {
+    var existing = Object.create(null);
     Array.prototype.slice.call(box.children).forEach(function (child) {
       var id = child.getAttribute('data-id');
       if (id === null) { box.removeChild(child); } else { existing[id] = child; }
     });
     rows.forEach(function (row, index) {
-      var item = existing[row.id] || rowNode(row.id);
+      var item = existing[row.id] || rowNode(row);
       delete existing[row.id];
-      paintRow(item, row, busy);
+      paintRow(item, row, url);
       if (box.children[index] !== item) { box.insertBefore(item, box.children[index] || null); }
     });
     Object.keys(existing).forEach(function (id) { box.removeChild(existing[id]); });
     if (!rows.length) { element('div', 'empty', box).textContent = EMPTY; }
-    setText(counter, String(rows.length));
+    setText(counter, rows.length);
   }
 
   function render(next) {
     seen = next.version;
+    var incomingUrl = next.url || '';
+    if (incomingUrl !== serverUrl) {
+      serverUrl = incomingUrl;
+      $('url').value = incomingUrl;
+      if (incomingUrl) {
+        showScreen('download', false);
+        history.replaceState({screen:'download'}, '', '#download');
+      }
+    }
     setStatus(next.status, next.status_bad);
-    var progress = Math.max(0, Math.min(100, next.progress));
+    var progress = Math.max(0, Math.min(100, Number(next.progress) || 0));
     $('bar').style.width = progress + '%';
     setText($('progress-number'), Math.round(progress) + '%');
     $('title-strip').classList.toggle('hidden', !next.title);
     setText($('media-title'), next.title || '');
-    setText($('cookie-status'), next.cookie_status);
-    $('scan').setAttribute('aria-disabled', next.busy ? 'true' : 'false');
-    $('cookie-dot').classList.toggle('hidden', !next.cookie_count);
-    if (next.url !== serverUrl) {
-      serverUrl = next.url;
-      if (next.url) { $('url').value = next.url; }
-    }
-    renderList($('video'), next.video, $('count-video'), next.busy);
-    renderList($('audio'), next.audio, $('count-audio'), next.busy);
-    var doneNow = next.video.concat(next.audio).filter(function (r) { return r.state === 'done'; }).length;
+    setText($('cookie-status'), next.cookie_status || '');
+    $('scan').disabled = !!next.scan_running;
+    $('scan').classList.toggle('working', !!next.scan_running);
+    if (next.url !== $('url').value && document.activeElement !== $('url')) { $('url').value = next.url || ''; }
+    var video = next.video || [], audio = next.audio || [];
+    $('formats-area').classList.toggle('hidden', !video.length && !audio.length);
+    $('video-card').classList.toggle('hidden', !video.length);
+    $('audio-card').classList.toggle('hidden', !audio.length);
+    renderList($('video'), video, $('count-video'), next.url);
+    renderList($('audio'), audio, $('count-audio'), next.url);
+    var doneNow = video.concat(audio).filter(function (row) { return row.state === 'done'; }).length;
     if (doneNow > previousDone) { refreshDownloads(); }
     previousDone = doneNow;
   }
 
-  // Long poll: the server answers as soon as its version differs from ours.
-  function pull() {
-    fetch('/api/wait?since=' + seen + '&timeout=20', { cache: 'no-store' })
-      .then(function (r) {
-        if (!r.ok) { throw new Error('status ' + r.status); }
-        return r.json();
-      })
-      .then(function (next) {
-        $('offline').classList.add('hidden');
-        if (next.version !== seen) {
-          return refreshJobs(next.url).then(function () { render(next); }).then(function () { setTimeout(pull, 50); });
-        }
-        setTimeout(pull, 50);
-      })
-      .catch(function () {
-        $('offline').classList.remove('hidden');
-        seen = -1;
-        setTimeout(pull, 1000);
-      });
-  }
-
-
-  function formatSize(bytes) {
-    if (!bytes) { return 'حجم غير متاح'; }
-    var units = ['B', 'KB', 'MB', 'GB'];
-    var value = bytes, index = 0;
-    while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
-    return value.toFixed(index ? 1 : 0) + ' ' + units[index];
-  }
-
   function refreshJobs(url) {
-    return fetch('/api/jobs', { cache: 'no-store' }).then(function (r) { return r.json(); })
-      .then(function (data) {
-        jobsByFormat = {};
-        (data.jobs || []).forEach(function (job) { if (!url || job.url === url) { jobsByFormat[job.format_id] = job; } });
-      }).catch(function () {});
-  }
-
-  function refreshDownloads() {
-    fetch('/api/downloads', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) { throw new Error('downloads ' + r.status); }
-      return r.json();
-    }).then(function (data) {
-      var box = $('downloads-list');
-      box.textContent = '';
-      var rows = data.downloads || [];
-      setText($('count-downloads'), String(rows.length));
-      if (!rows.length) { element('div', 'empty', box).textContent = 'لسه مفيش ملفات محفوظة.'; return; }
-      rows.forEach(function (record) {
-        var item = element('div', 'download-entry' + (record.missing ? ' missing' : ''), box);
-        var info = element('div', 'download-info', item);
-        var title = element('strong', '', info);
-        title.textContent = record.file_name || record.title || 'ملف';
-        var meta = element('small', '', info);
-        meta.textContent = formatSize(record.size) + (record.missing ? ' · الملف غير موجود' : '');
-        var actions = element('div', 'download-actions', item);
-        var open = element('button', '', actions); open.textContent = 'فتح'; open.disabled = !!record.missing;
-        open.addEventListener('click', function () { post('/api/downloads/open', { id: record.id }); });
-        var share = element('button', '', actions); share.textContent = 'مشاركة';
-        share.addEventListener('click', function () { post('/api/downloads/share', { id: record.id }); });
-        var remove = element('button', 'delete', actions); remove.textContent = 'حذف';
-        remove.addEventListener('click', function () {
-          post('/api/downloads/delete', { id: record.id }).then(refreshDownloads);
-        });
+    return fetch('/api/jobs', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
+      jobsByFormat = Object.create(null);
+      (data.jobs || []).forEach(function (job) {
+        var key = jobKey(job.url, job.format_id);
+        if (!jobsByFormat[key] || jobsByFormat[key].updated_at <= job.updated_at) { jobsByFormat[key] = job; }
       });
     }).catch(function () {});
   }
 
-  function scan() { post('/api/scan', { url: $('url').value }); }
+  function formatSize(bytes) {
+    if (!bytes) { return 'حجم غير متاح'; }
+    var units = ['B','KB','MB','GB']; var value = bytes; var index = 0;
+    while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
+    return value.toFixed(index ? 1 : 0) + ' ' + units[index];
+  }
+
+  function refreshDownloads() {
+    return fetch('/api/downloads', {cache:'no-store'}).then(function (r) {
+      if (!r.ok) { throw new Error('downloads ' + r.status); }
+      return r.json();
+    }).then(function (data) {
+      var box = $('downloads-list');
+      var oldFeedback = Object.create(null);
+      Array.prototype.forEach.call(box.children, function (child) {
+        var oldId = child.getAttribute('data-id');
+        var oldMessage = child.querySelector('.row-feedback');
+        if (oldId && oldMessage) { oldFeedback[oldId] = oldMessage.textContent; }
+      });
+      box.textContent = '';
+      var rows = data.downloads || [];
+      setText($('count-downloads'), rows.length);
+      if (!rows.length) { element('div', 'empty', box).textContent = 'لسه مفيش ملفات محفوظة.'; return; }
+      rows.forEach(function (record) {
+        var item = element('div', 'download-entry' + (record.missing ? ' missing' : ''), box);
+        item.setAttribute('data-id', record.id);
+        var info = element('div', 'download-info', item);
+        var title = element('strong', '', info); setText(title, record.file_name || record.title || 'ملف');
+        var meta = element('small', '', info); setText(meta, formatSize(record.size) + (record.missing ? ' · الملف غير موجود' : ''));
+        var actions = element('div', 'download-actions', item);
+        var feedback = element('div', 'row-feedback', item); feedback.setAttribute('aria-live','polite');
+        setText(feedback, oldFeedback[record.id] || '');
+        function action(button, path, successText) {
+          button.addEventListener('click', function () {
+            button.disabled = true;
+            post(path, {id: record.id}).then(function (result) {
+              button.disabled = false;
+              var ok = path.indexOf('/open') >= 0 ? result.opened :
+                       path.indexOf('/share') >= 0 ? result.shared : result.deleted;
+              var message = ok ? successText : (result.error || 'العملية ماكملتش.');
+              if (path.indexOf('/open') >= 0 && result.shared) { message = 'مفيش مشغل مناسب؛ فتحت قائمة المشاركة.'; }
+              refreshDownloads().then(function () {
+                var target = Array.prototype.find.call($('downloads-list').children, function (entry) {
+                  return entry.getAttribute('data-id') === record.id;
+                });
+                if (target && target.querySelector('.row-feedback')) { setText(target.querySelector('.row-feedback'), message); }
+                if (path.indexOf('/delete') >= 0) { setText($('downloads-feedback'), message); }
+              });
+            });
+          });
+        }
+        var open = element('button', '', actions); open.textContent = 'فتح'; open.disabled = !!record.missing;
+        action(open, '/api/downloads/open', 'تم فتح الملف.');
+        var share = element('button', '', actions); share.textContent = 'مشاركة';
+        action(share, '/api/downloads/share', 'قائمة المشاركة مفتوحة.');
+        var remove = element('button', 'delete', actions); remove.textContent = 'حذف';
+        action(remove, '/api/downloads/delete', 'تم حذف الملف.');
+      });
+    }).catch(function () { setText($('count-downloads'), '—'); });
+  }
+
+  function refreshAll() {
+    return refreshJobs(serverUrl).then(function () {
+      return fetch('/api/state', {cache:'no-store'}).then(function (r) { return r.json(); });
+    }).then(function (state) { render(state); return refreshDownloads(); }).catch(function () {});
+  }
+
+  function scan() {
+    post('/api/scan', {url: $('url').value}).then(function (result) {
+      if (result.accepted === false) { setStatus(result.error || 'الرابط غير صالح أو الفحص مش متاح دلوقتي', true); }
+      refreshAll();
+    });
+  }
+  function updateUrl(value) {
+    post('/api/url', {url: value}).then(function (result) {
+      if (result.accepted === false && result.error) { setStatus(result.error, true); }
+      refreshAll();
+    });
+  }
+
+  function showScreen(name, push) {
+    if (['download','downloads','settings'].indexOf(name) < 0) { name = 'download'; }
+    currentScreen = name;
+    ['download','downloads','settings'].forEach(function (screen) {
+      $('screen-' + screen).classList.toggle('active', screen === name);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {
+      var active = button.getAttribute('data-screen') === name;
+      button.classList.toggle('active', active);
+      if (active) { button.setAttribute('aria-current','page'); } else { button.removeAttribute('aria-current'); }
+    });
+    if (push) { history.pushState({screen:name}, '', '#' + name); }
+    if (name === 'downloads') { refreshDownloads(); }
+    if (name === 'settings') { refreshOverlayStatus(); }
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {
+    button.addEventListener('click', function () { showScreen(button.getAttribute('data-screen'), true); });
+  });
+  window.addEventListener('popstate', function (event) {
+    showScreen(event.state && event.state.screen ? event.state.screen : 'download', false);
+  });
+  history.replaceState({screen:'download'}, '', '#download');
+
   $('scan').addEventListener('click', scan);
   $('url').addEventListener('focus', function () { this.select(); });
   $('url').addEventListener('click', function () { this.select(); });
-  $('url').addEventListener('keydown', function (event) { if (event.key === 'Enter') { scan(); } });
-  function toggleCookies() {
-    var panel = $('cookie-panel');
-    var opening = panel.classList.contains('hidden');
-    panel.classList.toggle('hidden', !opening);
-    $('cookies-card').classList.toggle('open', opening);
-    $('cookie-heading').setAttribute('aria-expanded', opening ? 'true' : 'false');
-  }
-  $('cookie-toggle').addEventListener('click', toggleCookies);
-  $('cookie-heading').addEventListener('click', toggleCookies);
-  $('url-clear').addEventListener('click', function () { $('url').value = ''; $('url').focus(); });
-  $('cookie-save').addEventListener('click', function () { post('/api/cookies', { text: $('cookie-text').value }); });
+  $('url').addEventListener('input', function () {
+    var value = this.value;
+    window.clearTimeout(inputTimer);
+    if (!value.trim()) { updateUrl(''); return; }
+    inputTimer = window.setTimeout(function () { updateUrl(value); }, 400);
+  });
+  $('url').addEventListener('keydown', function (event) { if (event.key === 'Enter') { window.clearTimeout(inputTimer); scan(); } });
+  $('url-clear').addEventListener('click', function () {
+    window.clearTimeout(inputTimer); $('url').value = ''; updateUrl(''); $('url').focus();
+  });
+  $('cookie-save').addEventListener('click', function () {
+    post('/api/cookies', {text:$('cookie-text').value}).then(function (result) {
+      setText($('settings-feedback'), result.saved ? 'تم حفظ الكوكيز على الجهاز.' : (result.error || 'مقدرتش أحفظ الكوكيز.'));
+      refreshAll();
+    });
+  });
   $('cookie-clear').addEventListener('click', function () {
     $('cookie-text').value = '';
-    post('/api/cookies/clear');
-  });
-  refreshDownloads();
-  refreshJobs();
-  fetch('/api/state', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (initial) {
-    return refreshJobs(initial.url).then(function () { render(initial); });
-  }).then(function () {
-    requestAnimationFrame(function () { requestAnimationFrame(function () { post('/api/metrics', { milestone: 'first-paint' }); }); });
-    pull();
-  }).catch(function () {
-    $('offline').classList.remove('hidden');
-    pull();
+    post('/api/cookies/clear').then(function (result) {
+      setText($('settings-feedback'), result.cleared ? 'تم مسح الكوكيز.' : (result.error || 'مقدرتش أمسح الكوكيز.'));
+      refreshAll();
+    });
   });
 
+  function refreshOverlayStatus() {
+    fetch('/api/overlay/status', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
+      setText($('overlay-status'), data.granted ? 'الصلاحية مفعّلة والفقاعة جاهزة.' : 'الصلاحية غير مفعّلة.');
+    }).catch(function () { setText($('overlay-status'), 'تعذر قراءة حالة الصلاحية.'); });
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && currentScreen === 'settings') { refreshOverlayStatus(); }
+  });
+  $('overlay-enable').addEventListener('click', function () {
+    post('/api/overlay/request', {}).then(function (data) {
+      setText($('settings-feedback'), data.granted ? 'الفقاعة العائمة مفعّلة.' : 'فعّل السماح بالظهور فوق التطبيقات ثم ارجع لنازل.');
+      window.setTimeout(refreshOverlayStatus, 1200);
+    });
+  });
+
+  function pull() {
+    fetch('/api/wait?since=' + seen + '&timeout=20', {cache:'no-store'}).then(function (r) {
+      if (!r.ok) { throw new Error('state ' + r.status); }
+      return r.json();
+    }).then(function (next) {
+      $('offline').classList.add('hidden');
+      if (next.version !== seen) {
+        return refreshJobs(next.url).then(function () { render(next); }).then(function () { window.setTimeout(pull, 60); });
+      }
+      window.setTimeout(pull, 60);
+    }).catch(function () {
+      $('offline').classList.remove('hidden'); seen = -1; window.setTimeout(pull, 1000);
+    });
+  }
+
+  refreshDownloads();
+  refreshJobs().then(function () {
+    return fetch('/api/state', {cache:'no-store'}).then(function (r) { return r.json(); });
+  }).then(function (initial) {
+    return refreshJobs(initial.url).then(function () { render(initial); });
+  }).then(function () {
+    requestAnimationFrame(function () { requestAnimationFrame(function () { post('/api/metrics', {milestone:'first-paint'}); }); });
+    pull();
+  }).catch(function () { $('offline').classList.remove('hidden'); pull(); });
 })();
