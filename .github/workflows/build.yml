@@ -207,6 +207,7 @@ jobs:
               assert any("network_security_config" in n for n in names), "network security config missing from the APK"
               dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
               assert b"OnBackInvokedCallback" in dex, "the back-key patch is not in the dex"
+              assert b"OverlayBubble" in dex, "the overlay bubble helper is missing from the dex"
               assert b"pingHost" not in dex, "the unpatched WebViewLoader is in the dex"
               assert b"127.0.0.1" in dex, "the app never builds a loopback url"
               assert any(n.endswith("libsqlite3.so") for n in names), "libsqlite3.so is missing: yt-dlp needs sqlite3"
@@ -220,7 +221,7 @@ jobs:
               files = {n.lstrip("./") for n in packed}
               for needed in ("nazel/server.pyc", "nazel/app.pyc", "nazel/sites/facebook.pyc",
                              "ui/index.html", "ui/app.js", "ui/app.css",
-                             "ui/fonts/Cairo-Regular.ttf", "certifi/cacert.pem"):
+                             "ui/fonts/NotoKufiArabic-Regular.ttf", "ui/fonts/NotoKufiArabic-Bold.ttf", "assets/presplash.png", "certifi/cacert.pem"):
                   assert needed in files, needed + " is missing from private.tar"
           print("APK CHECKS PASS")
           PY
