@@ -4,144 +4,59 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#050506">
-<meta name="color-scheme" content="dark">
 <title>نازل</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<div class="ambient" aria-hidden="true"><i class="glow glow-a"></i><i class="glow glow-b"></i></div>
-
-<div class="wrap">
-  <header class="head">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 4.5v10"/><path d="M8 10.5l4 4 4-4"/><path d="M5.5 19.5h13"/>
-        </svg>
-      </span>
-      <div class="brand-text">
-        <h1>نازل</h1>
-        <p>نزّل الفيديو بصوته، أو الصوت لوحده</p>
-      </div>
-    </div>
-    <button id="cookie-toggle" class="icon-btn" type="button" aria-label="كوكيز" aria-expanded="false" aria-controls="cookie-panel">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M20.5 12.4A8.5 8.5 0 1 1 11.6 3.5a3.2 3.2 0 0 0 3.9 3.9 3.2 3.2 0 0 0 3.9 3.9c.5 0 .8.5 1.1 1.1Z"/>
-        <circle cx="9" cy="10" r="1"/><circle cx="13.5" cy="15" r="1"/><circle cx="8.5" cy="15.5" r="1"/>
-      </svg>
-      <span id="cookie-dot" class="dot-badge hidden" aria-hidden="true"></span>
-    </button>
+<main class="wrap">
+  <header class="header">
+    <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg></div>
+    <div class="brand-copy"><h1>نازل</h1><p>نزّل الفيديو بصوته، أو الصوت لوحده</p></div>
+    <button id="cookie-toggle" class="icon-button" aria-label="إعدادات الكوكيز" title="كوكيز"><span id="cookie-dot" class="cookie-dot"></span><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0 3 3 3 3 0 0 0 3 3 3 3 0 0 0 3 3 9 9 0 1 1-9-9Z"/><path d="M8 13h.01M13 17h.01M9 8h.01"/></svg></button>
   </header>
 
-  <div id="offline" class="offline hidden" role="status">
-    <span class="pulse" aria-hidden="true"></span><span>مفيش اتصال بالسيرفر، بيحاول تاني</span>
-  </div>
+  <div id="offline" class="offline hidden"><span class="dot"></span><span>مفيش اتصال بالسيرفر، بيحاول تاني</span></div>
 
-  <main class="columns">
-    <div class="col col-controls">
-      <section class="glass card input-card" id="input-card">
-        <div class="card-head">
-          <h2>رابط التحميل</h2>
-          <svg class="head-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M10.5 13.5a4.5 4.5 0 0 0 6.4 0l1.8-1.8a4.5 4.5 0 0 0-6.4-6.4l-1 1"/>
-            <path d="M13.5 10.5a4.5 4.5 0 0 0-6.4 0l-1.8 1.8a4.5 4.5 0 0 0 6.4 6.4l1-1"/>
-          </svg>
-        </div>
-
-        <div class="field">
-          <input id="url" type="url" dir="ltr" inputmode="url" autocomplete="off" autocapitalize="off"
-                 autocorrect="off" spellcheck="false" placeholder="https://…" aria-label="رابط التحميل">
-          <button id="url-clear" class="clear" type="button" aria-label="مسح الرابط">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M7 7l10 10"/><path d="M17 7L7 17"/>
-            </svg>
-          </button>
-        </div>
-
-        <button id="scan" class="primary" type="button">
-          <span id="scan-spin" class="spin hidden" aria-hidden="true"></span>
-          <span id="scan-label">فحص الرابط</span>
-        </button>
-
-        <div class="progress-line">
-          <div class="bar"><i id="bar"></i></div>
-          <span class="pct" id="pct" dir="ltr">0%</span>
-        </div>
-
-        <div class="status hidden" id="status">
-          <span class="sdot" aria-hidden="true"></span>
-          <span id="status-text"></span>
-        </div>
-
-        <div class="feedback hidden" id="feedback" role="status"></div>
+  <div class="layout">
+    <div class="controls-column">
+      <section class="glass input-card">
+        <div class="section-heading"><span class="heading-icon">↗</span><div><h2>رابط التحميل</h2><p>الصق رابط الفيديو أو المنشور</p></div></div>
+        <div class="url-wrap"><input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"><button id="url-clear" class="clear-button" aria-label="مسح الرابط">×</button></div>
+        <button id="scan" class="primary"><span>فحص الرابط</span><span class="button-arrow">↓</span></button>
+        <div class="progress-line"><div class="bar"><i id="bar"></i></div><span id="progress-number" dir="ltr">0%</span></div>
+        <div class="status-wrap"><span class="status-dot"></span><div class="status" id="status" aria-live="polite"></div></div>
+        <div id="feedback" class="feedback" aria-live="polite"></div>
       </section>
 
-      <section class="glass card title-strip hidden" id="title-strip">
-        <div class="strip-label">المقطع</div>
-        <div class="strip-title" id="media-title"></div>
-      </section>
+      <section id="title-strip" class="glass title-strip hidden"><span class="eyebrow">المقطع</span><div id="media-title"></div></section>
 
-      <section class="glass card cookies-card" id="cookies">
-        <button id="cookie-head" class="cookie-head" type="button" aria-expanded="false" aria-controls="cookie-panel">
-          <h2>كوكيز</h2>
-          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M6 9.5l6 6 6-6"/>
-          </svg>
-        </button>
-        <div class="cookie-status" id="cookie-status"></div>
-        <div class="accordion">
-          <div class="accordion-clip">
-            <div class="accordion-inner" id="cookie-panel">
-              <div class="label">الصق محتوى ملف الكوكيز</div>
-              <textarea id="cookie-text" dir="ltr" spellcheck="false" autocapitalize="off"
-                        autocorrect="off" placeholder="# Netscape HTTP Cookie File" aria-label="محتوى ملف الكوكيز"></textarea>
-              <div class="cookie-actions">
-                <button id="cookie-save" class="btn-light" type="button">حفظ</button>
-                <button id="cookie-clear" class="btn-glass" type="button">مسح</button>
-              </div>
-              <div class="hint">الكوكيز بتتخزن على الجهاز بس، ومبتتبعتش لأي مكان تاني.</div>
-            </div>
-          </div>
+      <section id="cookies-card" class="glass cookies-card">
+        <button id="cookie-heading" class="cookie-heading" aria-expanded="false"><span class="cookie-symbol">◈</span><span class="cookie-title"><strong>كوكيز</strong><small id="cookie-status"></small></span><span id="cookie-chevron" class="chevron">⌄</span></button>
+        <div id="cookie-panel" class="cookie-panel hidden">
+          <label class="label" for="cookie-text">الصق محتوى ملف الكوكيز</label>
+          <textarea id="cookie-text" dir="ltr" placeholder="# Netscape HTTP Cookie File" spellcheck="false"></textarea>
+          <div class="row"><button id="cookie-save" class="primary small">حفظ</button><button id="cookie-clear" class="secondary small">مسح</button></div>
+          <p class="hint">الكوكيز بتتخزن على الجهاز بس، ومبتتبعتش لأي مكان تاني.</p>
         </div>
       </section>
     </div>
 
-    <div class="col col-lists">
-      <section class="glass card list-card">
-        <div class="list-head">
-          <span class="ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="6" width="13" height="12" rx="3"/><path d="M16 11l5-3v8l-5-3z"/>
-            </svg>
-          </span>
-          <div class="list-title">
-            <h2>فيديو</h2>
-            <span class="sub">بالصوت، ملف واحد</span>
-          </div>
-          <span class="count" id="count-video">0</span>
-        </div>
+    <div class="formats-column">
+      <section class="glass format-card">
+        <div class="list-head"><div class="format-icon">▣</div><div class="format-title"><h2>فيديو</h2><span>بالصوت، ملف واحد</span></div><span class="count" id="count-video">0</span></div>
         <div class="items" id="video"><div class="empty">لسه مفيش جودات. الصق رابط وابدأ الفحص.</div></div>
       </section>
-
-      <section class="glass card list-card">
-        <div class="list-head">
-          <span class="ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 18V7l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>
-            </svg>
-          </span>
-          <div class="list-title">
-            <h2>صوت</h2>
-            <span class="sub">بدون فيديو</span>
-          </div>
-          <span class="count" id="count-audio">0</span>
-        </div>
+      <section class="glass format-card">
+        <div class="list-head"><div class="format-icon audio-icon">♫</div><div class="format-title"><h2>صوت</h2><span>بدون فيديو</span></div><span class="count" id="count-audio">0</span></div>
         <div class="items" id="audio"><div class="empty">لسه مفيش جودات. الصق رابط وابدأ الفحص.</div></div>
       </section>
+      <section class="glass format-card downloads-card">
+        <div class="list-head"><div class="format-icon">↓</div><div class="format-title"><h2>التنزيلات</h2><span>الملفات المحفوظة على الجهاز</span></div><span class="count" id="count-downloads">0</span></div>
+        <div class="items" id="downloads-list"><div class="empty">لسه مفيش ملفات محفوظة.</div></div>
+      </section>
     </div>
-  </main>
-</div>
-
+  </div>
+</main>
 <script src="/app.js"></script>
 </body>
 </html>
