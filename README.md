@@ -17,8 +17,10 @@ The interface is Arabic, right to left, dark glass. The app name is Nazel
 Paste a link, press فحص (scan). The app asks yt-dlp for the available formats
 and shows two lists:
 
-- **فيديو** (video): MP4 rows that end up with sound. A progressive MP4 is used
-  as it is; a video-only MP4 is merged with the best M4A track into one MP4.
+- **فيديو** (video): MP4 rows. A progressive MP4 is used as it is; a
+  supported video-only H.264 MP4 is merged with the best M4A track. A few sites
+  report an unknown codec for a progressive MP4, so those direct playable rows
+  are retained even when yt-dlp cannot confirm an audio track.
 - **صوت** (audio): the M4A tracks, audio only.
 
 Tap a row and it downloads. The row shows its own percentage while it runs,
@@ -26,9 +28,13 @@ then "تم" (done) or "تاني" (retry). Finished files go to `Download/Nazel/V
 downloads list keeps the published file name, size and MediaStore URI, and can
 open or delete a saved file. Downloads run in the foreground service, with a FIFO queue (up to two active jobs), per-row progress, pause/resume, and cancellation. A paused job keeps its partial files in the app-private jobs directory until resumed or cancelled.
 
-Private or bot-checked sites can be fed a `cookies.txt` from the Cookies panel.
-YouTube in particular often wants cookies when it decides a client looks
-automated.
+Private or bot-checked sites can be fed a Netscape-format `cookies.txt` from
+Settings → YouTube cookies. Export the cookie text from the browser session
+where you are already signed in, paste it into Settings, and save it. Treat the
+text as a password: it stays in the app's private storage and should not be
+shared. YouTube refusals (429 / sign-in checks) are reported separately from
+network failures. The APK still has no JavaScript runtime, so some YouTube
+extractor paths can remain unavailable even with cookies.
 
 ## Screenshot
 
@@ -80,7 +86,7 @@ for it, and `main.py` must stay next to it for the same reason.
 | `FOREGROUND_SERVICE_DATA_SYNC` | Android 14+ requires a type for that service; this is the data-transfer type. |
 | `WAKE_LOCK` | keeps the processor on while a download runs with the screen off. |
 | `POST_NOTIFICATIONS` | the service must show a notification while it runs. Android 13+ asks you the first time. |
-| `SYSTEM_ALERT_WINDOW` | reserved for the planned floating share panel; Android still requires a separate user grant. The panel is not wired up yet. |
+| `SYSTEM_ALERT_WINDOW` | optional floating quick-launch bubble; requested only from Settings and shown only after the user grants it. |
 
 There is no storage permission: finished files are published through MediaStore,
 and the app's own files live in its private directory.
@@ -103,11 +109,13 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 - The APK ships no JavaScript runtime, which yt-dlp needs for full YouTube
   support, so some YouTube qualities may be missing or fail.
 - Incoming text shares are registered and hand off the extracted URL to the
-  normal scan flow, but the requested floating overlay panel and its dedicated
-  share scan session are not complete. Overlay permission helpers are present;
-  no overlay is shown yet.
-- The notification cancel receiver, orientation, MediaStore open/delete/share,
-  and force-stop partial-file recovery still need physical-phone verification.
+  normal scan flow. Settings can request the overlay permission and the service
+  shows a small floating quick-launch bubble after it is granted. This is not
+  the larger floating format-picker panel; shared URLs still use the global
+  scan state rather than a dedicated share session.
+- The notification cancel receiver, overlay permission/bubble, orientation,
+  MediaStore open/delete/share, and force-stop partial-file recovery still need
+  physical-phone verification.
   The app has never been run on a physical phone by its own CI.
   See `docs/ISSUES.md`.
 - The Termux/desktop mode (`tools/termux-run.sh`) runs the same Python without
