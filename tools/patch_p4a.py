@@ -5,7 +5,8 @@
 The bootstrap, activity and manifest changes are deliberate and recorded in the design:
   1. WebViewLoader neither pings nor navigates. Python binds an ephemeral port
      and is the only thing that calls loadUrl, so no fixed port can be squatted.
-  2. Back backgrounds the app: OnBackInvokedCallback on API 33+, onKeyDown below.
+  2. Back navigates the in-page screen history, then backgrounds the app when
+     there is no previous screen: OnBackInvokedCallback on API 33+, onKeyDown below.
   3. History is cleared once the real page has loaded, so the boot URL with its
      token is not left in the back stack.
   4. The activity forwards ACTION_SEND text to the service-private handoff file,
@@ -61,7 +62,7 @@ def main(argv):
                         new android.window.OnBackInvokedCallback() {
                             @Override
                             public void onBackInvoked() {
-                                moveTaskToBack(true);
+                                handleNazelBack();
                             }
                         });
             }
@@ -73,12 +74,34 @@ def main(argv):
             """        if (keyCode == KeyEvent.KEYCODE_BACK) {
             // Go back if there is web page history behind,""",
             """        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            moveTaskToBack(true);
+            handleNazelBack();
             return true;
         }
         if (false) {
             // Go back if there is web page history behind,""",
-            "back: moveTaskToBack below API 33")
+            "back: WebView screen history below API 33")
+
+    replace(activity,
+            "    public boolean onKeyDown(int keyCode, KeyEvent event) {",
+            """    private void handleNazelBack() {
+        if (mWebView == null) {
+            moveTaskToBack(true);
+            return;
+        }
+        mWebView.evaluateJavascript("history.length > 1 ? 'back' : 'exit'",
+                new android.webkit.ValueCallback<String>() {
+                    @Override public void onReceiveValue(String value) {
+                        if ("\"back\"".equals(value)) {
+                            mWebView.evaluateJavascript("history.back()", null);
+                        } else {
+                            moveTaskToBack(true);
+                        }
+                    }
+                });
+    }
+
+    public boolean onKeyDown(int keyCode, KeyEvent event) {""",
+            "back: shared history handler")
 
     # clear history once the real page has loaded
     replace(activity,
@@ -110,6 +133,10 @@ def main(argv):
                     out.write(shared.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     out.getFD().sync();
                 } catch (Exception ignored) { }
+                if (mWebView != null) {
+                    mWebView.evaluateJavascript(
+                            "fetch('/api/state', {cache:'no-store'}).catch(function(){});", null);
+                }
             }
         }
 """
@@ -170,7 +197,7 @@ def main(argv):
     print("patched manifest: share target and notification cancel receiver")
 
     text = activity.read_text()
-    for marker in ("OnBackInvokedCallback", "moveTaskToBack(true)", "clearHistory()"):
+    for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'"):
         if marker not in text:
             raise SystemExit("patch marker missing after patching: " + marker)
     print("all patches verified in the source")

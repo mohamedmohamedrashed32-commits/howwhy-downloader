@@ -43,10 +43,24 @@ DEMO = """
   var audioBox = document.getElementById('audio');
   videoBox.innerHTML = rows(video);
   audioBox.innerHTML = rows(audio);
+  document.getElementById('formats-area').classList.remove('hidden');
+  document.getElementById('video-card').classList.remove('hidden');
+  document.getElementById('audio-card').classList.remove('hidden');
   document.getElementById('count-video').textContent = String(video.length);
   document.getElementById('count-audio').textContent = String(audio.length);
   document.getElementById('url').value = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   document.getElementById('status').textContent = 'اتعرف على 8 جودات. اختار من القايمتين.';
+  Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {
+    button.addEventListener('click', function () {
+      var name = button.getAttribute('data-screen');
+      Array.prototype.forEach.call(document.querySelectorAll('.screen'), function (screen) {
+        screen.classList.toggle('active', screen.id === 'screen-' + name);
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (nav) {
+        nav.classList.toggle('active', nav === button);
+      });
+    });
+  });
   var bar = document.getElementById('bar');
   var status = document.getElementById('status');
   function wire(box) {
