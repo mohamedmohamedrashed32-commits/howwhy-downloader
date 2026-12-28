@@ -371,13 +371,6 @@ jobs:
           HARNESS
           sed -i "/^\[app\]/a android.sdk_path = $ANDROID_HOME\nandroid.skip_update = True\np4a.commit = 58d21141f17c889bf8585f5665921d72028f8831" muxtest/buildozer.spec
           grep -n 'archs\|package.name\|include_exts' muxtest/buildozer.spec
-      - name: Stage pinned Python packages
-        run: |
-          deps="$RUNNER_TEMP/nazel-python"
-          python -m pip install --target "$deps" --only-binary=:all: --no-deps --no-compile \
-            "yt-dlp==$YTDLP_VERSION" certifi==2026.11.20 arabic-reshaper==3.0.0 python-bidi==0.4.2 six==1.17.0
-          mkdir -p muxtest
-          cp -r "$deps"/{yt_dlp,certifi,arabic_reshaper,bidi,six.py} muxtest/
       - name: Build test APK
         run: |
           set -euo pipefail
