@@ -86,13 +86,44 @@ was verified to return the exact bytes with no cookies and no sign-in.
 | The token was written to the log | the boot URL was logged and saved to `url.txt` |
 | Partial files piled up | staging was never cleared after a killed download |
 
+## Fixed in 2.3.1
+
+### 12. The merge refused a perfectly good track
+`_mux_android` checked `getSampleSize()` right after `selectTrack()` and treated a
+non-positive value as an empty track. Android reports no size until a sample has
+been read, and it reports no sample time either until the extractor is
+positioned, so a normal M4A track looked empty and every merge failed with
+"التراك مفيهوش عينات صالحة".
+**Fix:** only `getSampleTime()` is checked up front, and the extractor is rewound
+with `seekTo(0, SEEK_TO_PREVIOUS_SYNC)` after the track is selected. Sample sizes
+are validated inside the copy loop, where `readSampleData` already proves each
+sample is complete.
+
+The emulator harness printed the evidence: for the audio fixture the first
+sample time was `-23219` before the seek and `0` after it.
+
+### 13. The emulator test had been dropped with the Kivy app
+The old `verify` job drove the Kivy UI that 2.3 removed, so it was deleted. That
+left the Android merge, the one step no build log can prove, untested.
+**Fix:** the job is back and much smaller. It builds a Kivy harness that imports
+`nazel.muxer` directly, runs the real `MediaExtractor`/`MediaMuxer` path on an
+Android 30 x86_64 emulator, and uploads `result.txt` and the merged file. It
+prints extractor facts (track count, mimes, first sample time before and after
+the seek, sample size) so a failure names its cause.
+
+### 14. The browser test could not find its browser
+`tests/support.py` swaps `HOME` for every test, which also hid Playwright's
+browsers and made `test_bridge` fail on CI with "Executable doesn't exist".
+**Fix:** the browser path is captured before `HOME` is swapped and passed through
+as `PLAYWRIGHT_BROWSERS_PATH`.
+
 ## Open
 
 | Issue | State |
 | --- | --- |
 | Launch, service, notification, MediaStore, MediaMuxer, wake lock on a phone | Not yet run on a device |
 | YouTube | no JavaScript runtime in the APK; yt-dlp deprecated that mode, so qualities may be missing. Bot checks may also need cookies |
-| Emulator test | removed: it drove the deleted Kivy app |
+| Emulator test | restored in 2.3.1 and passing: it builds a small x86_64 app that calls `nazel.muxer.merge` on an Android 30 emulator |
 | Resume after the OS kills a download | not supported; the row shows retry |
 | One download at a time | by design |
 | Cookies are paste-only | no file picker in the WebView |
