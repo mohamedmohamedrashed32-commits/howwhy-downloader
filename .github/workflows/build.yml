@@ -421,21 +421,28 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
+          test -x "$sdkmanager"
+          # accept licences once, without letting `yes` decide the step's exit code
+          ( yes || true ) | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/tmp/licenses.txt 2>&1 || true
           "$sdkmanager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "emulator" >/tmp/sdk-tools.txt 2>&1 || tail -30 /tmp/sdk-tools.txt
-          set +e
-          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1
-          rc=$?
-          set -e
-          echo "sdkmanager exit code: $rc"
-          grep -iE 'warning|error|failed|not found' /tmp/sdk-image.txt | head -5 || true
-          df -h /
-          test -d "$ANDROID_HOME/system-images/android-30/default/x86_64"
+          if ! "$sdkmanager" --sdk_root="$ANDROID_HOME" "system-images;android-30;default;x86_64" >/tmp/sdk-image.txt 2>&1; then
+            tail -40 /tmp/sdk-image.txt
+            exit 1
+          fi
           df -h /
           test -d "$ANDROID_HOME/system-images/android-30/default/x86_64"
           avdmanager=$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/avdmanager" -type f -print -quit)
           test -x "$avdmanager"
-          echo no | "$avdmanager" create avd -n muxtest -k "system-images;android-30;default;x86_64" --force >/tmp/avd.txt 2>&1 || tail -20 /tmp/avd.txt
+          echo no | "$avdmanager" create avd -n muxtest -k "system-images;android-30;default;x86_64" --force >/tmp/avd.txt 2>&1 || true
+          cat /tmp/avd.txt
+          if [ ! -f "$ANDROID_AVD_HOME/muxtest.ini" ]; then
+            echo "ERROR: avdmanager did not create the AVD"
+            ls -la "$ANDROID_AVD_HOME" || true
+            exit 1
+          fi
           nohup "$ANDROID_HOME/emulator/emulator" -avd muxtest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >/tmp/emulator.log 2>&1 &
           adb start-server
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | grep -q 1; do sleep 5; done' || { tail -40 /tmp/emulator.log; exit 1; }
