@@ -4,7 +4,7 @@ An Android app that downloads video and audio from YouTube and the other sites
 yt-dlp supports. Two lists, one for video that plays with sound, one for audio
 on its own, and each row downloads by itself with its own progress.
 
-- Version: 2.3, a diagnostic build (versionCode 2003000; see `buildozer.spec`)
+- Version: 2.3 (versionCode 2003000; see `buildozer.spec`), landscape
 - Minimum Android: 11 (API 30), target 34
 - Signed with the debug key pinned in `keystore/`, so new builds install over old ones
 - License: MIT
@@ -23,10 +23,8 @@ and shows two lists:
 
 Tap a row and it downloads. The row shows its own percentage while it runs,
 then "تم" (done) or "تاني" (retry). Finished files go to the phone's Downloads
-folder under `HowWhyDownloader/`. Version 2.2 put the download in a foreground
-service so that it keeps running after the app is closed; that path has not been
-proven on a device yet. Version 2.3 is diagnostic: it runs everything inside the
-activity and reports the startup on screen. See `docs/ISSUES.md`.
+folder under `HowWhyDownloader/`. A download keeps running when the app is
+closed, because the work lives in a foreground service.
 
 Private or bot-checked sites can be fed a `cookies.txt` from the Cookies panel.
 YouTube in particular often wants cookies when it decides a client looks
@@ -71,12 +69,13 @@ for it, and `main.py` must stay next to it for the same reason.
 | `ACCESS_NETWORK_STATE` | lets yt-dlp notice that the network dropped instead of hanging. |
 | `FOREGROUND_SERVICE` | the download runs in a service so closing the app does not stop it. |
 | `FOREGROUND_SERVICE_DATA_SYNC` | Android 14+ requires a type for that service; this is the data-transfer type. |
+| `WAKE_LOCK` | keeps the processor on while a download runs with the screen off. |
 | `POST_NOTIFICATIONS` | the service must show a notification while it runs. Android 13+ asks you the first time. |
 
 There is no storage permission: finished files are published through MediaStore,
 and the app's own files live in its private directory.
 
-The app opens a local HTTP server on `127.0.0.1` and `::1` only, and every route
+The app opens a local HTTP server on `127.0.0.1` only, and every route
 needs a session cookie the app sets itself. Nothing is sent anywhere else.
 
 ## Limitations, honestly
@@ -90,6 +89,8 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
   as a silent file.
 - No playlists, no batch queue, no scheduling.
 - YouTube may demand cookies at any time; the app cannot solve a bot check.
+- The APK ships no JavaScript runtime, which yt-dlp needs for full YouTube
+  support, so some YouTube qualities may be missing or fail.
 - The app has never been run on a physical phone by its own CI. Everything the
   release notes claim is read out of the built APK, not off a device. See
   `docs/ISSUES.md`.
@@ -100,17 +101,12 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 
 | Path | What it is |
 | --- | --- |
-| `main.py` | the activity's entry point: starts the service, waits for it, loads the page |
-| `service.py` | the service's entry point: replays the journal, starts the server and the engine |
-| `ui/index.html` | the page, served by the app |
-| `buildozer.spec` | the Android build config |
-| `network_security_config.xml` | allows cleartext to loopback only |
-| `Cairo-*.ttf` | the two fonts the page uses, served at `/static/` |
-| `keystore/` | the pinned debug signing key and its README |
-| `tests/` | the desktop and browser tests CI runs |
-| `tools/` | p4a patching, APK slimming, dependency check, preview generator |
-| `docs/` | architecture, file map, issue history, preview page |
-| `.github/workflows/` | Build APK, and the smoke build that proves the bootstrap |
+| `main.py`, `service.py` | thin entry points for the activity and the service |
+| `nazel/` | the application package |
+| `ui/` | the page (HTML, CSS, JS) and its fonts |
+| `tests/` | `python -m unittest discover -s tests -t .` |
+| `tools/` | p4a patching, APK checks, preview generator |
+| `docs/`, `keystore/`, `.github/` | documentation, debug signing key, CI |
 
 More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/FILES.md`](docs/FILES.md), [`docs/ISSUES.md`](docs/ISSUES.md).
