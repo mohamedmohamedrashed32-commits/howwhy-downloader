@@ -9,6 +9,7 @@ and the long-poll drains it.
 The port is bound before anything heavy is imported, so the WebView loader
 never stalls waiting for yt-dlp.
 """
+import html
 import json
 import logging
 import mimetypes
@@ -69,6 +70,26 @@ STATE = {
 }
 COND = threading.Condition()
 VERSION = 0
+
+# Startup diagnostics: every step is recorded here, written to startup.txt, and
+# shown on the splash page, so a phone that never reaches the app still tells us
+# where it stopped.
+STARTUP = []
+STARTUP_ERROR = [""]
+READY = threading.Event()
+
+
+def breadcrumb(step, detail=""):
+    line = ("%s — %s" % (step, detail)) if detail else step
+    STARTUP.append(line)
+    log_line("startup: " + line)
+    try:
+        path = app_files_dir() / "startup.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
 
 
 def bump():
@@ -183,7 +204,13 @@ def report_crash(text):
 
 
 def excepthook(kind, value, tb):
-    report_crash("".join(traceback.format_exception(kind, value, tb)))
+    text = "".join(traceback.format_exception(kind, value, tb))
+    STARTUP_ERROR[0] = text
+    try:
+        STARTUP.append(ar("خطأ: ") + ("%s: %s" % (getattr(kind, "__name__", kind), value))[:160])
+    except Exception:
+        pass
+    report_crash(text)
     sys.__excepthook__(kind, value, tb)
 
 
@@ -885,17 +912,34 @@ STATIC = {"Cairo-Regular.ttf", "Cairo-Bold.ttf"}
 
 SPLASH = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How &amp; Why Downloader</title>
-<style>html,body{margin:0;height:100%;background:#07080b;color:#f2f2f4;
-font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center}
-p{opacity:.65;font-size:15px}</style></head>
-<body><p id="m">بيبدأ…</p>
-<script>
-setTimeout(function () {
-  var el = document.getElementById('m');
-  if (el) { el.textContent = 'التطبيق مش قادر يفتح الصفحة. اقفله وافتحه تاني.'; }
-}, 8000);
-</script></body></html>"""
+<meta http-equiv="refresh" content="2">
+<title>نازل</title>
+<style>html,body{margin:0;min-height:100%;background:#05060a;color:#f2f2f4;
+font-family:system-ui,sans-serif;padding:16px 18px;font-size:15px;line-height:1.65}
+h1{font-size:20px;margin:0 0 6px}p{margin:0 0 10px;opacity:.8}
+ol{margin:0;padding-inline-start:24px}li{margin:3px 0;opacity:.9}
+pre{white-space:pre-wrap;font-size:12px;background:rgba(255,255,255,.07);
+padding:10px;border-radius:12px;margin-top:12px;color:#ffd0d0;direction:ltr;text-align:left}
+.hint{opacity:.5;font-size:12px;margin-top:16px}</style></head>
+<body><h1>نازل</h1><p>%s</p><ol>%s</ol>%s
+<p class="hint">الشاشة دي بتتحدّث لوحدها. لو فضلت واقفة أكتر من دقيقة، صوّرها وابعتها.</p>
+</body></html>"""
+
+
+def startup_page():
+    """The splash: what ran, what failed, and what to do about it."""
+    items = "".join("<li>%s</li>" % html.escape(line) for line in STARTUP) or "<li>لسه مفيش خطوات</li>"
+    error = STARTUP_ERROR[0]
+    if error:
+        head = ar("التطبيق وقف قبل ما يفتح الصفحة")
+        block = "<pre>%s</pre>" % html.escape(error[-1500:])
+    elif READY.is_set():
+        head = ar("الصفحة جاهزة بس الويب فيو ماوصلش ليها. اقفل التطبيق وافتحه تاني.")
+        block = ""
+    else:
+        head = ar("بيبدأ…")
+        block = ""
+    return SPLASH % (head, items, block)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -953,7 +997,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return None
         if path in ("/", "/index.html") and not self._authorised():
-            return self._send(200, SPLASH, "text/html; charset=utf-8")
+            return self._send(200, startup_page(), "text/html; charset=utf-8")
         if not self._authorised():
             return self._send(403, "forbidden", "text/plain; charset=utf-8")
         if path in ("/", "/index.html"):
@@ -1041,7 +1085,7 @@ class OpenHandler(Handler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
-            return self._send(200, SPLASH, "text/html; charset=utf-8")
+            return self._send(200, startup_page(), "text/html; charset=utf-8")
         return self._send(403, "forbidden", "text/plain; charset=utf-8")
 
 
@@ -1200,29 +1244,30 @@ def wait_for_port(timeout=20.0):
 
 
 def main():
+    """Diagnostic startup: no service, everything visible on the splash."""
     sys.excepthook = excepthook
-    refresh_cookie_status()
-    port = 0
-    if IS_ANDROID:
-        ask_notification_permission()
-        start_background_service()
-        port = wait_for_port()
-        if not port:
-            log_line("the background service did not answer; serving from the activity")
-    if not port:
-        # No service: serve from the activity so the app still works, it just
-        # will not survive being closed.
-        try:
-            port, _servers = start_servers()
-        except Exception:
-            detail = "could not start the local server:\n" + traceback.format_exc()
-            log_line(detail)
-            write_crash(detail)
-            sys.exit(1)
-        write_port(port)
-        threading.Thread(target=preload, daemon=True).start()
+    breadcrumb(ar("بدء التشغيل"))
+    try:
+        refresh_cookie_status()
+        breadcrumb(ar("الكوكيز اتقرأت"))
+    except Exception:
+        breadcrumb(ar("قراءة الكوكيز فشلت"), traceback.format_exc().splitlines()[-1][:120])
+    try:
+        port, _servers = start_servers()
+        breadcrumb(ar("السيرفر اشتغل على 127.0.0.1:%d" % port))
+    except Exception:
+        detail = traceback.format_exc()
+        STARTUP_ERROR[0] = detail
+        breadcrumb(ar("السيرفر فشل"), detail.splitlines()[-1][:120])
+        write_crash(detail)
+        while True:
+            time.sleep(3600)
+    write_port(port)
+    threading.Thread(target=preload, daemon=True).start()
+    breadcrumb(ar("yt-dlp بيحمّل في الخلفية"))
+    READY.set()
     url = "http://127.0.0.1:%d/boot?t=%s" % (port, TOKEN)
-    log_line("howwhy serving on %s" % url)
+    breadcrumb(ar("الصفحة جاهزة"))
     try:
         folder = app_files_dir()
         folder.mkdir(parents=True, exist_ok=True)
@@ -1230,16 +1275,11 @@ def main():
     except Exception:
         pass
     print(url, flush=True)
-    if IS_ANDROID and not show_in_webview(url):
-        # Do not leave the phone on the spinner: answer on the loader's own port
-        # with the splash page, and say so in the log.
-        try:
-            fallback = ThreadingHTTPServer(("127.0.0.1", PORT), OpenHandler)
-            fallback.daemon_threads = True
-            threading.Thread(target=fallback.serve_forever, daemon=True).start()
-            log_line("WebView handoff failed; splash only on port %d" % PORT)
-        except OSError as error:
-            log_line("fallback port %d also failed: %r" % (PORT, error))
+    if IS_ANDROID:
+        if show_in_webview(url):
+            breadcrumb(ar("الويب فيو اتحوّل للصفحة"))
+        else:
+            breadcrumb(ar("تحويل الويب فيو فشل"))
     while True:
         time.sleep(3600)
 
