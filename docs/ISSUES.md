@@ -170,3 +170,40 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
 - Still needs a phone: force-stop/resume proof with `.part` sizes, concurrent
   real downloads, MediaStore URI open/delete/share, notification action, share
   target, orientation, and notification permission denial.
+
+
+## 2.4.0 fix pass (2026-12-28)
+
+- Replaced the Arabic UI font with locally served Noto Kufi Arabic, set the
+  body to 16px, and changed the app title to `Nazel`. Removed the header
+  cookies shortcut; cookies and overlay controls now live in Settings.
+- Split the single page into Download, Downloads and Settings screens with
+  in-page history navigation. Android Back now checks WebView history before
+  moving the activity to the background. Format cards are hidden until rows
+  arrive.
+- Added `POST /api/url`: clearing the field immediately clears title, rows and
+  progress; non-empty HTTP(S) URLs start a scan after the UI debounce. Scan
+  generations prevent an older in-flight scan from repainting after a clear or
+  newer URL. Existing API routes and field names remain.
+- Removed the UI busy gate that blocked idle rows during an active download;
+  the UI can now submit more jobs to the existing two-worker FIFO queue, and
+  scans are allowed while downloads run.
+- Stored the title on each job and used it when writing the downloads index.
+  UI job lookup now uses URL plus format ID, avoiding cross-site format-ID
+  collisions.
+- Kept unknown-codec progressive Instagram MP4 rows instead of dropping them.
+  Added a 1 KB minimum and MP4 structure checks before publishing; MPEG-TS
+  disguised as MP4 is rejected with a user-safe message.
+- Reduced yt-dlp socket wait/retry windows for more responsive cancellation,
+  checked cancellation during both ffmpeg and Android mux loops, and made
+  cancellation feedback immediate. Network errors, YouTube refusals and
+  missing JavaScript runtime errors now have separate Arabic messages; raw
+  exception details stay in the log.
+- Added a Settings-only overlay permission request and a service-owned Java
+  quick-launch bubble. It opens Nazel; it is not the separate share-format
+  panel and does not introduce a dedicated share scan session.
+- Added a matching dark presplash/icon asset and aligned the in-WebView splash.
+- Host verification: unit tests, Python compilation and JavaScript syntax.
+  Still needs a phone: overlay grant/revoke and bubble lifecycle, native Back,
+  presplash appearance, notification cancellation timing, real HLS rejection,
+  and MediaStore open/share/delete fallback. APK build not run in this pass.

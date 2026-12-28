@@ -21,9 +21,11 @@ is intentionally not migrated.
 
 ## The patched loader
 
-`tools/patch_p4a.py` removes the stock ping-and-navigate loop, makes Back send
-the app to the background and replaces blanket cleartext with a loopback-only
-network security config. Python is therefore the only thing that navigates.
+`tools/patch_p4a.py` removes the stock ping-and-navigate loop, routes Android
+Back through the WebView's in-page history (and backgrounds the app only when
+there is no previous screen), clears the boot URL from history, and replaces
+blanket cleartext with a loopback-only network security config. Python is
+therefore the only thing that initially navigates.
 
 ## Java and threads
 
@@ -41,10 +43,10 @@ server's version differs from the page's.
 
 ## State
 
-`nazel.state.State` is the versioned page state. Scan claims remain exclusive, but
-individual downloads are represented by durable records in `jobs.json`. A job
+`nazel.state.State` is the versioned page state. A scan is exclusive with other scans, but may run while downloads are active;
+downloads are represented by durable records in `jobs.json`. A job
 contains its URL, selected format IDs, kind, persistent folder, state, bytes,
-percent, error, published URI and timestamps. `JobStore` atomically replaces the
+percent, error, published URI, the title captured at job creation and timestamps. `JobStore` atomically replaces the
 JSON file on transitions and progress changes. A `running` job found after a
 process restart is reconciled to `paused`; its `jobs/<id>/` folder is preserved.
 The queue is FIFO and `MAX_WORKERS = 2`; each row keeps its own percent while the
@@ -65,8 +67,8 @@ Android) and publishes through MediaStore into `Download/Nazel/Video/` or
 `Download/Nazel/Audio/`. Desktop output mirrors those two subfolders. MediaStore
 publication returns its content URI and resolved display name; the downloads
 index exposes `GET /api/downloads`, `POST /api/downloads/open` and
-`POST /api/downloads/delete`. These routes use the same loopback Host and session
-cookie checks as every other API route. Android open uses `ACTION_VIEW` with a
+`POST /api/downloads/delete` and `POST /api/downloads/share`. These routes use
+the same loopback Host and session cookie checks as every other API route. Android open uses `ACTION_VIEW` with a
 read grant; delete uses `ContentResolver.delete` and treats a zero result as a
 missing-file error.
 
@@ -100,9 +102,27 @@ notification updates do not fail a transfer.
 `ACTION_SEND` and a read grant. `ACTION_SEND` text/plain is registered as an
 incoming share target; the activity extracts a URL from the shared text and
 hands it to the service through `pending-share.txt`, where the normal scan is
-started. This is an in-app scan handoff, not yet the requested floating panel.
-The overlay permission is declared and helper checks exist, but the floating
-WebView overlay and its settings fallback are not wired into the share flow.
+started. This is an in-app scan handoff. The Settings screen can request
+`SYSTEM_ALERT_WINDOW`; the foreground service then owns a small Java
+`TYPE_APPLICATION_OVERLAY` bubble. Tapping the bubble opens Nazel. This is a
+quick-launch bubble, not a floating format-picker WebView panel, and incoming
+shares still use the ordinary scan state rather than a dedicated share session.
+`POST /api/url` synchronises the URL field: an empty value clears the current
+results, while a valid HTTP(S) URL starts a scan. A scan generation prevents a
+stale in-flight scan from restoring rows after the field was cleared or changed.
+`GET /api/overlay/status` reports the permission and `POST /api/overlay/request`
+opens Android's overlay settings. These routes are authenticated.
+
+The UI has three in-page screens (Download, Downloads and Settings), switched
+with `history.pushState` and without reloading. Cookies and overlay permission
+controls live only in Settings. Format cards remain hidden until a scan returns
+rows. URL edits debounce to `POST /api/url`; clearing is immediate. Job actions
+are keyed by the current URL plus format ID, and download actions report errors
+beside the relevant row.
+
+The Android presplash and app icon use the dark Nazel mark in `assets/`;
+`show_splash()` paints the matching mark while the service port is being found.
+The page uses the locally served Noto Kufi Arabic font at 16px.
 
 Startup records monotonic milestones for process start, service serving, first
 state API request, page paint and `loadUrl`; the activity shows a tiny data-URL
