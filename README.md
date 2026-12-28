@@ -4,7 +4,7 @@ An Android app that downloads video and audio from YouTube and the other sites
 yt-dlp supports. Two lists, one for video that plays with sound, one for audio
 on its own, and each row downloads by itself with its own progress.
 
-- Version: 2.2 (versionCode 2001000 and up; see `buildozer.spec`)
+- Version: 2.3, a diagnostic build (versionCode 2003000; see `buildozer.spec`)
 - Minimum Android: 11 (API 30), target 34
 - Signed with the debug key pinned in `keystore/`, so new builds install over old ones
 - License: MIT
@@ -23,8 +23,10 @@ and shows two lists:
 
 Tap a row and it downloads. The row shows its own percentage while it runs,
 then "تم" (done) or "تاني" (retry). Finished files go to the phone's Downloads
-folder under `HowWhyDownloader/`. A download keeps running when the app is
-closed, because the work lives in a foreground service.
+folder under `HowWhyDownloader/`. Version 2.2 put the download in a foreground
+service so that it keeps running after the app is closed; that path has not been
+proven on a device yet. Version 2.3 is diagnostic: it runs everything inside the
+activity and reports the startup on screen. See `docs/ISSUES.md`.
 
 Private or bot-checked sites can be fed a `cookies.txt` from the Cookies panel.
 YouTube in particular often wants cookies when it decides a client looks
