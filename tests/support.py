@@ -38,8 +38,17 @@ class TempHomeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
-        env = mock.patch.dict(os.environ, {"HOME": str(self.home),
-                                           "HOWWHY_HOME": str(self.home / "app")})
+        changes = {"HOME": str(self.home), "HOWWHY_HOME": str(self.home / "app")}
+        # Playwright keeps its browsers under the real HOME, and swapping HOME
+        # hides them, so point it at the browsers that are actually installed.
+        browsers = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+        if not browsers:
+            installed = Path(os.environ.get("HOME", "")) / ".cache" / "ms-playwright"
+            if installed.is_dir():
+                browsers = str(installed)
+        if browsers:
+            changes["PLAYWRIGHT_BROWSERS_PATH"] = browsers
+        env = mock.patch.dict(os.environ, changes)
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("ANDROID_PRIVATE", None)
