@@ -1,6 +1,6 @@
 """Build the static preview of the app's page: same markup, same styles.
 
-    python tools/make_preview.py > preview/index.html
+    python tools/make_preview.py > docs/preview.html
 
 The page served by the app polls /api/* for its state. The published preview has
 no backend, so this replaces that script with a small demo one that fills the two

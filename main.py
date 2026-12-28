@@ -38,9 +38,8 @@ PORT = int(os.environ.get("HOWWHY_PORT", "5391"))
 COOKIE = "howwhy"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web" if (APP_DIR / "web" / "index.html").is_file() else APP_DIR
-# The approved page is ui/index.html (two lists). The flat index.html is only a
-# fallback so a build that somehow misses the ui folder still shows something.
-PAGE_FILE = "ui/index.html" if (APP_DIR / "ui" / "index.html").is_file() else "index.html"
+# The page the app serves. It is the only page in the tree.
+PAGE_FILE = "ui/index.html"
 IS_ANDROID = bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
 platform = "android" if IS_ANDROID else "linux"
 
@@ -882,7 +881,7 @@ def _hook(data, lo, hi, row_id=None):
 
 
 # ---------- HTTP layer ----------
-STATIC = {"Cairo-Regular.ttf", "Cairo-Bold.ttf", "index.html"}
+STATIC = {"Cairo-Regular.ttf", "Cairo-Bold.ttf"}
 
 SPLASH = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -962,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
                 page = (WEB_DIR / PAGE_FILE).read_text(encoding="utf-8")
                 page = page.replace("__TOKEN__", TOKEN)
             except OSError as error:
-                return self._send(500, "index.html missing: %s" % error, "text/plain; charset=utf-8")
+                return self._send(500, "page missing: %s" % error, "text/plain; charset=utf-8")
             return self._send(200, page, "text/html; charset=utf-8")
         if path.startswith("/static/"):
             name = path[len("/static/"):]

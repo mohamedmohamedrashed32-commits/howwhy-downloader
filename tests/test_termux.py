@@ -23,7 +23,8 @@ def check(name, ok, detail=""):
 check("not treated as android", main.IS_ANDROID is False)
 check("web dir is used when present",
       (main.WEB_DIR.name == "web") or (main.WEB_DIR == main.APP_DIR), main.WEB_DIR)
-check("page is reachable from the web dir", (main.WEB_DIR / "index.html").is_file())
+check("page is reachable from the app dir", (main.APP_DIR / main.PAGE_FILE).is_file(),
+      main.APP_DIR / main.PAGE_FILE)
 
 check("files dir is under home", main.app_files_dir() == home / ".howwhy-downloader",
       main.app_files_dir())

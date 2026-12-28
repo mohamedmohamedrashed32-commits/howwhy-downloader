@@ -47,7 +47,7 @@ jobs:
           p4a_dir="$HOME/p4a-patched"
           app="$RUNNER_TEMP/nazelsmoke"
           mkdir -p "$app"
-          cp smoke/main.py smoke/buildozer.spec smoke/network_security_config.xml "$app"/
+          cp tests/smoke/main.py tests/smoke/buildozer.spec tests/smoke/network_security_config.xml "$app"/
           cd "$app"
           python -m pip install buildozer==1.6.0 'Cython==0.29.34' setuptools
           sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)

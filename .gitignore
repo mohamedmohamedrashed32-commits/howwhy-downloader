@@ -1,0 +1,16 @@
+# buildozer
+.buildozer/
+bin/
+*.apk
+*.aab
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# editors and os
+.idea/
+.vscode/
+.DS_Store
