@@ -10,10 +10,18 @@ from nazel.formats import build_rows
 from nazel.state import State
 
 HAVE_PLAYWRIGHT = importlib.util.find_spec("playwright") is not None
+HAVE_CHROMIUM = False
+if HAVE_PLAYWRIGHT:
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as _pw:
+            HAVE_CHROMIUM = __import__("pathlib").Path(_pw.chromium.executable_path).is_file()
+    except Exception:
+        HAVE_CHROMIUM = False
 GO = "#video .item:nth-child(1) .go"
 
 
-@unittest.skipUnless(HAVE_PLAYWRIGHT, "playwright is not installed")
+@unittest.skipUnless(HAVE_PLAYWRIGHT and HAVE_CHROMIUM, "Playwright Chromium is not installed")
 class BridgeTest(TempHomeTest):
     def test_page(self):
         from playwright.sync_api import sync_playwright
@@ -43,13 +51,15 @@ class BridgeTest(TempHomeTest):
             self.assertTrue(page.evaluate("document.fonts.check('15px Cairo')"))
             self.assertEqual(page.evaluate("document.getElementById('bar').style.width"), "42%")
 
-            # landscape: the controls hold one column, the two lists stack in the
-            # other, and the controls sit beside them rather than above
-            video, audio = (page.locator(s).bounding_box() for s in ("#video", "#audio"))
-            self.assertLess(abs(video["x"] - audio["x"]), 5)
-            self.assertLess(video["y"], audio["y"])
-            controls = page.locator("#input-card").bounding_box()
-            self.assertGreater(controls["x"], video["x"] + video["width"] - 5)
+            # Landscape uses a two-column app layout; the controls and lists separate.
+            controls = page.locator(".controls-column").bounding_box()
+            formats = page.locator(".formats-column").bounding_box()
+            self.assertNotEqual(round(controls["x"]), round(formats["x"]))
+
+            # A focused URL is selected as a whole for immediate replacement.
+            page.locator("#url").focus()
+            self.assertEqual(page.locator("#url").evaluate("e => e.selectionStart"), 0)
+            self.assertEqual(page.locator("#url").evaluate("e => e.selectionEnd"), len("https://example.com/w"))
 
             # regression: the page never remembered the version and polled nonstop
             before = len(polls)

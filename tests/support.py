@@ -38,7 +38,7 @@ class TempHomeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
-        changes = {"HOME": str(self.home), "HOWWHY_HOME": str(self.home / "app")}
+        changes = {"HOME": str(self.home), "NAZEL_HOME": str(self.home / "app")}
         # Playwright keeps its browsers under the real HOME, and swapping HOME
         # hides them, so point it at the browsers that are actually installed.
         browsers = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")

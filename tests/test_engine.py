@@ -1,11 +1,13 @@
 import shutil
 import subprocess
 import unittest
+import threading
+import time
 from pathlib import Path
 from unittest import mock
 
 from tests.support import FakeYtDlp, TempHomeTest, YT_FORMATS
-from nazel import config, engine, muxer
+from nazel import config, engine, muxer, storage
 from nazel.state import State
 
 URL = "https://example.com/v"
@@ -28,7 +30,13 @@ class EngineTest(TempHomeTest):
 
     def outputs(self):
         folder = self.home / "Downloads" / config.DOWNLOAD_FOLDER
-        return sorted(p.name for p in folder.glob("*")) if folder.is_dir() else []
+        return sorted(p.name for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else []
+
+    def test_video_and_audio_output_paths_are_separate(self):
+        self.assertEqual(storage.download_target("video"),
+                         self.home / "Downloads" / "Nazel" / "Video")
+        self.assertEqual(storage.download_target("audio"),
+                         self.home / "Downloads" / "Nazel" / "Audio")
 
     def test_scan(self):
         state = self.scanned()
@@ -40,6 +48,8 @@ class EngineTest(TempHomeTest):
         self.engine.scan("شوف ده https://vm.tiktok.com/abc/ حلو")
         self.wait_idle(self.engine)
         self.assertEqual(self.engine.state.url, "https://vm.tiktok.com/abc/")
+        self.assertEqual(engine.extract_url("لينك: https://example.com/video)."),
+                         "https://example.com/video")
 
     def test_bad_link(self):
         self.assertFalse(self.make().scan("nope"))
@@ -85,6 +95,81 @@ class EngineTest(TempHomeTest):
 
     def test_unknown_row(self):
         self.assertFalse(self.make().download("0"))
+
+
+    def test_queue_never_exceeds_two_workers_and_preserves_fifo_order(self):
+        self.make()
+        self.engine.state.url = URL
+        self.engine.state.title = "Queue test"
+        self.engine.state.rows = [
+            {"id": str(index), "label": str(index), "meta": "audio",
+             "state": "idle", "percent": 0, "kind": "audio"}
+            for index in range(3)
+        ]
+        release = threading.Event()
+        first_started = threading.Event()
+        two_started = threading.Event()
+        started = []
+
+        def blocked(job_id):
+            started.append(job_id)
+            if len(started) == 1:
+                first_started.set()
+            if len(started) == 2:
+                two_started.set()
+            release.wait(3)
+            with self.engine._lock:
+                self.engine._active.discard(job_id)
+                self.engine._dispatch_locked()
+
+        with mock.patch.object(self.engine, "_run_job", side_effect=blocked):
+            self.assertTrue(self.engine.download("0"))
+            self.assertTrue(first_started.wait(2))
+            self.assertTrue(self.engine.download("1"))
+            self.assertTrue(two_started.wait(2))
+            self.assertTrue(self.engine.download("2"))
+            self.assertEqual(len(self.engine._active), 2)
+            self.assertEqual(len(self.engine._queue), 1)
+            release.set()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline and len(started) < 3:
+                time.sleep(0.01)
+            self.assertEqual(len(started), 3)
+            self.assertEqual(started, [j["id"] for j in self.engine.list_jobs()])
+
+
+
+    def test_queued_job_can_pause_resume_and_cancel(self):
+        self.make()
+        self.engine.state.url = URL
+        self.engine.state.title = "Control test"
+        self.engine.state.rows = [{"id": "140", "label": "audio", "meta": "m4a",
+                                   "state": "idle", "percent": 0, "kind": "audio"}]
+        with mock.patch.object(self.engine, "_dispatch_locked"):
+            self.assertTrue(self.engine.download("140"))
+            job = self.engine.list_jobs()[0]
+            self.assertEqual(job["state"], "queued")
+            self.assertTrue(self.engine.pause(job["id"]))
+            self.assertEqual(self.engine.job_store.get(job["id"])["state"], "paused")
+            self.assertTrue(self.engine.resume(job["id"]))
+            self.assertEqual(self.engine.job_store.get(job["id"])["state"], "queued")
+            self.assertTrue(self.engine.cancel(job["id"]))
+            self.assertEqual(self.engine.job_store.get(job["id"])["state"], "cancelled")
+
+    def test_cancel_paused_job_removes_its_partial_folder(self):
+        self.make()
+        self.engine.state.url = URL
+        self.engine.state.rows = [{"id": "140", "label": "audio", "meta": "m4a",
+                                   "state": "paused", "percent": 40, "kind": "audio"}]
+        root = self.home / "app" / "jobs" / "paused-job"
+        root.mkdir(parents=True)
+        part = root / "media.part"
+        part.write_bytes(b"partial")
+        job = self.engine.job_store.create(URL, {"id": "140", "kind": "audio"}, root)
+        self.engine.job_store.update(job["id"], state="paused", percent=40)
+        self.assertTrue(self.engine.cancel(job["id"]))
+        self.assertFalse(root.exists())
+        self.assertEqual(self.engine.job_store.get(job["id"])["state"], "cancelled")
 
     def test_options(self):
         opts = self.make().options(URL)

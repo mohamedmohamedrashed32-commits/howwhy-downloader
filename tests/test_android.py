@@ -66,6 +66,59 @@ class AndroidTest(TempHomeTest):
         self.assertEqual(os.read(read_end, 4), b"data")
         resolver.delete.assert_not_called()
 
+    def test_notification_progress_update_is_silent_and_best_effort(self):
+        fake = self.java(in_service=True)
+        service = fake.get("org.kivy.android.PythonService").mService
+        manager = service.getSystemService.return_value
+        android.update_notification("بيتحمل... 42%", 42)
+        manager.notify.assert_called_once()
+        builder = fake.get("android.app.Notification$Builder" ).return_value
+        builder.setOnlyAlertOnce.assert_called_with(True)
+        builder.setProgress.assert_called_with(100, 42, False)
+        manager.notify.side_effect = RuntimeError("notification denied")
+        android.update_notification("تم التحميل", 100, finished=True)
+
+
+    def test_notification_contains_cancel_broadcast_action(self):
+        fake = self.java(in_service=True)
+        android.post_notification("جاهز للتحميل")
+        builder = fake.get("android.app.Notification$Builder").return_value
+        builder.addAction.assert_called_once()
+        intent = fake.get("android.content.Intent")
+        self.assertEqual(intent.call_args[0][0], "com.nazel.downloader.CANCEL_DOWNLOADS")
+
+    def test_finished_file_share_uses_content_uri_and_read_grant(self):
+        fake = self.java(in_service=True)
+        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
+        intent = fake.get("android.content.Intent").return_value
+        intent.setType.assert_called_once_with("video/mp4")
+        intent.putExtra.assert_called_once()
+        intent_class = fake.get("android.content.Intent")
+        intent.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
+        intent_class.createChooser.return_value.addFlags.assert_called_with(intent_class.FLAG_ACTIVITY_NEW_TASK)
+        fake.get("org.kivy.android.PythonService").mService.startActivity.assert_called_once()
+
+    def test_incoming_share_text_is_extracted_from_activity_intent(self):
+        fake = self.java()
+        intent_class = fake.get("android.content.Intent")
+        intent = fake.activity.mActivity.getIntent.return_value
+        intent.getAction.return_value = intent_class.ACTION_SEND
+        intent.getCharSequenceExtra.return_value = "شوف https://example.com/video"
+        self.assertEqual(android.get_shared_text(), "شوف https://example.com/video")
+
+    def test_audio_uses_its_own_mediastore_folder(self):
+        fake = self.java(in_service=True)
+        resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        resolver.update.return_value = 1
+        source = self.home / "sound.m4a"
+        source.write_bytes(b"audio")
+        android.save_to_downloads(source, "audio")
+        values = resolver.insert.call_args[0][1]
+        self.assertIn("Nazel/Audio/", str(values.put.call_args_list))
+
     def test_failed_save_removes_the_pending_entry(self):
         fake = self.java(in_service=True)
         resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
@@ -91,6 +144,13 @@ class AndroidTest(TempHomeTest):
 class PackagingTest(TempHomeTest):
     def test_spec_ships_what_the_app_needs(self):
         spec = (ROOT / "buildozer.spec").read_text()
+        self.assertIn("package.name = downloader", spec)
+        self.assertIn("package.domain = com.nazel", spec)
+        self.assertIn("version = 2.4.0", spec)
+        self.assertIn("android.numeric_version = 2004000", spec)
+        self.assertIn("orientation = all", spec)
+        self.assertIn("SYSTEM_ALERT_WINDOW", spec)
+        self.assertIn("android.add_src = android_src", spec)
         extensions = spec.split("source.include_exts = ")[1].split("\n")[0].split(",")
         # regression: without pem, certifi has no CA file and every HTTPS scan fails
         for needed in ("py", "html", "css", "js", "ttf", "pem"):

@@ -1,0 +1,54 @@
+import importlib.util
+import xml.etree.ElementTree as ET
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("patch_p4a", ROOT / "tools" / "patch_p4a.py")
+PATCH = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PATCH)
+
+
+class P4aPatchTest(unittest.TestCase):
+    def test_manifest_additions_and_new_intent_bridge_are_explicit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            template = root / "pythonforandroid/bootstraps/webview/build/templates"
+            source = root / "pythonforandroid/bootstraps/webview/build/src/main/java/org/kivy/android"
+            template.mkdir(parents=True)
+            source.mkdir(parents=True)
+            (template / "WebViewLoader.tmpl.java").write_text("class WebViewLoader {}")
+            (template / "AndroidManifest.tmpl.xml").write_text(
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                'package="com.nazel.downloader" android:usesCleartextTraffic="true">'
+                '<application><activity android:name=".PythonActivity">'
+                '</activity></application></manifest>')
+            (source / "PythonActivity.java").write_text('''
+class PythonActivity {
+    void onCreate() {
+            setContentView(mLayout);
+    }
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // Go back if there is web page history behind,
+        }
+        return false;
+    }
+                        public void onPageFinished(WebView view, String url) {
+                            CookieManager.getInstance().flush();
+                        }
+}
+''')
+            PATCH.main(["patch_p4a.py", str(root)])
+            manifest = (template / "AndroidManifest.tmpl.xml").read_text()
+            ET.fromstring(manifest)  # additions must remain well-formed XML
+            activity = (source / "PythonActivity.java").read_text()
+            self.assertIn("android.intent.action.SEND", manifest)
+            self.assertIn("CancelDownloadReceiver", manifest)
+            self.assertIn("pending-share.txt", activity)
+            self.assertIn("onNewIntent", activity)
+
+
+if __name__ == "__main__":
+    unittest.main()

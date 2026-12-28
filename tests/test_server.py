@@ -2,10 +2,12 @@ import json
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from http.cookiejar import CookieJar
 
 from tests.support import COOKIES, TempHomeTest
 from nazel import config, server
+from nazel import downloads
 from nazel.engine import Engine
 from nazel.state import State
 
@@ -60,6 +62,46 @@ class ServerTest(TempHomeTest):
         self.assert_status(404, "/../main.py")
         self.assert_status(400, "/api/scan", data=b"[1]")
         self.assert_status(400, "/api/scan", data=b"not json")
+
+    def test_downloads_api_is_cookie_protected_and_persistent(self):
+        published = {"uri": "file:///tmp/clip.mp4", "path": "/tmp/clip.mp4",
+                     "display_name": "clip.mp4", "size": 123, "mime": "video/mp4"}
+        record = downloads.add("Clip", published, "video")
+        self.assertEqual(json.load(self.open("/api/downloads"))["downloads"][0]["id"], record["id"])
+        self.assert_status(403, "/api/downloads", cookie=False)
+        self.assert_status(403, "/api/downloads/open", cookie=False, data=b"{}",
+                           headers={"Content-Type": "application/json"})
+        self.assert_status(403, "/api/downloads/delete", cookie=False, data=b"{}",
+                           headers={"Content-Type": "application/json"})
+        self.assert_status(403, "/api/metrics", cookie=False, data=b"{}",
+                           headers={"Content-Type": "application/json"})
+        self.assertTrue(downloads.get(record["id"]))
+
+    def test_download_record_can_open_and_delete(self):
+        target = self.home / "saved.mp4"
+        target.write_bytes(b"movie")
+        record = downloads.add("Saved clip", {"uri": target.as_uri(), "path": str(target),
+                                "display_name": target.name, "size": 5,
+                                "mime": "video/mp4"}, "video")
+        with mock.patch("webbrowser.open") as opened:
+            self.assertTrue(self.post("/api/downloads/open", {"id": record["id"]})["opened"])
+            opened.assert_called_once_with(target.resolve().as_uri())
+        self.assertTrue(self.post("/api/downloads/delete", {"id": record["id"]})["deleted"])
+        self.assertFalse(target.exists())
+        self.assertIsNone(downloads.get(record["id"]))
+
+
+    def test_job_routes_and_job_listing_require_the_session_cookie(self):
+        self.assertEqual(json.load(self.open("/api/jobs"))["jobs"], [])
+        for path in ("/api/jobs",):
+            self.assert_status(403, path, cookie=False)
+        for path in ("/api/jobs/pause", "/api/jobs/resume", "/api/jobs/cancel",
+                     "/api/downloads/share"):
+            self.assert_status(403, path, cookie=False, data=b'{"id":"x"}',
+                               headers={"Content-Type": "application/json"})
+        self.assertFalse(self.post("/api/jobs/pause", {"id": "missing"})["accepted"])
+        self.assertFalse(self.post("/api/jobs/resume", {"id": "missing"})["accepted"])
+        self.assertFalse(self.post("/api/jobs/cancel", {"id": "missing"})["accepted"])
 
     def test_api(self):
         self.assertTrue(self.post("/api/cookies", {"text": COOKIES})["saved"])
