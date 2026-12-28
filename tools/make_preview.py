@@ -86,22 +86,15 @@ DEMO = """
 
 def main():
     page = PAGE.read_text(encoding="utf-8")
-    # the app serves the fonts from /static/; the published preview keeps the two
-    # ttf files next to the page, so the same bytes load either way
-    page = page.replace("url('/static/Cairo-Regular.ttf')", "url('Cairo-Regular.ttf')")
-    page = page.replace("url('/static/Cairo-Bold.ttf')", "url('Cairo-Bold.ttf')")
-
-    start = page.index("<script>\n(function () {")
-    end = page.index("</script>", start) + len("</script>")
-    demo = DEMO.replace("__VIDEO__", json.dumps(VIDEO, ensure_ascii=False)).replace("__AUDIO__", json.dumps(AUDIO, ensure_ascii=False))
-    page = page[:start] + demo.strip() + page[end:]
-
-    for empty in ('<div class="empty">لسه مفيش جودات. الصق رابط وابدأ الفحص.</div>',):
-        page = page.replace(empty, "", 2)
-
-    assert "/static/" not in page, "a /static/ url survived the rewrite"
-    assert "__TOKEN__" not in page
-    print(page)
+    css = (ROOT / "ui" / "app.css").read_text(encoding="utf-8")
+    css = css.replace("url('/static/", "url('../ui/fonts/")
+    demo = DEMO.replace("__VIDEO__", json.dumps(VIDEO, ensure_ascii=False))
+    demo = demo.replace("__AUDIO__", json.dumps(AUDIO, ensure_ascii=False))
+    for old, new in (('<link rel="stylesheet" href="/app.css">', "<style>\n%s</style>" % css),
+                     ('<script src="/app.js"></script>', demo.strip())):
+        assert old in page, old
+        page = page.replace(old, new)
+    print(page, end="")
 
 
 if __name__ == "__main__":
