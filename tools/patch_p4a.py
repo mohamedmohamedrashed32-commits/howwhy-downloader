@@ -41,6 +41,74 @@ def replace(path, old, new, label):
     print("patched", label)
 
 
+DOUBLED_QUOTE = re.compile(r'(?:\w""|""\w)')
+OVERRIDE_PRIVATE = re.compile(r"@Override[ \t]*\r?\n[ \t]*private[ \t]")
+ONNEWINTENT_DECL = re.compile(r"(?:public|protected|private)[ \t]+void[ \t]+onNewIntent[ \t]*\(")
+
+
+def strip_java_noise(text):
+    """Drop string literals, char literals and comments so structural checks see code only."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def validate_java(text, path):
+    """Refuse to leave generated Java that cannot compile; the unit job then fails fast."""
+    problems = []
+    for match in DOUBLED_QUOTE.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        snippet = text[max(0, match.start() - 40):match.end() + 40].strip()
+        problems.append("doubled quote at line %d: %s" % (line, snippet))
+    for match in OVERRIDE_PRIVATE.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        problems.append("@Override on a private method at line %d" % line)
+    declarations = ONNEWINTENT_DECL.findall(text)
+    if len(declarations) != 1:
+        problems.append("expected exactly one onNewIntent declaration, found %d" % len(declarations))
+    code = strip_java_noise(text)
+    for opener, closer, name in (("{", "}", "braces"), ("(", ")", "parentheses")):
+        depth = 0
+        for ch in code:
+            if ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth < 0:
+                    break
+        if depth != 0:
+            problems.append("%s do not balance (depth %d)" % (name, depth))
+    if problems:
+        raise SystemExit("generated Java failed validation (%s):\n  %s"
+                         % (path.name, "\n  ".join(problems)))
+    print("validated generated Java: no doubled quotes, no @Override on a private method, "
+          "one onNewIntent, balanced braces and parentheses")
+
+
 def main(argv):
     if len(argv) < 2:
         raise SystemExit(__doc__.strip())
@@ -209,6 +277,7 @@ def main(argv):
     for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'"):
         if marker not in text:
             raise SystemExit("patch marker missing after patching: " + marker)
+    validate_java(text, activity)
     print("all patches verified in the source")
 
 
