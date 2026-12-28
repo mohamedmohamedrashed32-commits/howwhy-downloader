@@ -73,21 +73,26 @@ A 16 MB APK sent as a chat attachment would not open on the device.
 (`drive.usercontent.google.com/download?id=...&export=download&confirm=t`), which
 was verified to return the exact bytes with no cookies and no sign-in.
 
+## Fixed in 2.3
+
+| Problem | Cause |
+| --- | --- |
+| Stuck on the splash | `show_in_webview` used an undefined `activity`, so `loadUrl` never ran |
+| Every HTTPS request would fail | `pem` missing from `source.include_exts`, so `certifi/cacert.pem` was not packaged |
+| The service could not save files | it used `PythonActivity.mActivity`, which is null in the service process |
+| The page polled about 16 times a second | it never stored the state version it had painted |
+| Taps could be lost | the lists were rebuilt on every update |
+| Long Arabic titles could fail | the file name was limited by characters, not bytes |
+| The token was written to the log | the boot URL was logged and saved to `url.txt` |
+| Partial files piled up | staging was never cleared after a killed download |
+
 ## Open
 
-| Issue | State | Next step |
-| --- | --- | --- |
-| **2.2 hangs on the splash on his phone** (white screen, purple bars, no page) | Known broken. The splash is p4a's loader page; because the loader patch removed the `pingHost` loop, Python is the only thing that can navigate, so a Python failure before `loadUrl` leaves exactly this screen | 2.3 diagnostic build: no service, activity-only server, breadcrumbs on the splash and in `startup.txt`, exception text on screen. That isolates "the service broke it" from "Python never started" |
-| The service actually starting on a device | Unproven. Its declaration, type, permissions and packaged code are verified in the APK; the process has never been seen running | After 2.3, re-enable the service and watch the breadcrumbs |
-| The notification appearing | Unproven. `POST_NOTIFICATIONS` is requested at launch and the channel is `IMPORTANCE_LOW`, but nobody has seen it | Same as above |
-| Sticky restart after a swipe-away | Unproven | Same as above |
-| The merge path end to end on a device | Unproven. `MediaMuxer` remux and the `MediaExtractor` verification have never run on hardware | Needs a video-only MP4 source and a device; the ffmpeg path is exercised only off Android |
-| YouTube scanning | Unverified from CI: the runner gets a bot check from YouTube, so the scan path is tested against a direct MP4 link and synthetic format lists | A device run with a real link, and a `cookies.txt` when YouTube asks |
-| No device or emulator test in CI | The emulator job exists but is behind a manual input and has never run green | Decide whether to run it per release; it costs about 75 minutes |
-| A download killed by the OS cannot resume | By design for now: the row comes back `failed` with a cut message | Journal the staging path and resume, or mark it clearly and offer retry (already offered) |
-| One download at a time | By design for now | A queue in the journal, one worker |
-| The cookies panel is paste-only | No file picker: the WebView's file input is not wired in the bootstrap | Add `onShowFileChooser` in the patched activity, or keep paste |
-| The page is built for portrait | 2.3 locks the app to landscape and adds a wide layout, so this is being addressed | Verify on the device |
-| The `howwhy/` package was dead code | Removed. It described a modular layout (`storage`, `merge`, `providers`, `jobs`, `server`) that never existed; `main.py` never imported it | If the monolith is ever split, start from `docs/ARCHITECTURE.md`, not from that skeleton |
-| Termux mode is untested in CI | `tests/test_termux.py` covers the desktop path; the shell script and Termux itself are manual | Run it once on a phone |
-| The repository history still contains the deleted debris | Deleting a file on the current branch does not remove it from history | Optional: rewrite history before publishing, or accept it |
+| Issue | State |
+| --- | --- |
+| Launch, service, notification, MediaStore, MediaMuxer, wake lock on a phone | Not yet run on a device |
+| YouTube | no JavaScript runtime in the APK; yt-dlp deprecated that mode, so qualities may be missing. Bot checks may also need cookies |
+| Emulator test | removed: it drove the deleted Kivy app |
+| Resume after the OS kills a download | not supported; the row shows retry |
+| One download at a time | by design |
+| Cookies are paste-only | no file picker in the WebView |
