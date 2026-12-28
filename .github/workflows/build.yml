@@ -345,6 +345,24 @@ jobs:
                   if candidate.is_file():
                       return candidate
               raise OSError("fixture not found: " + name)
+          def inspect(path):
+              from jnius import autoclass
+              Extractor = autoclass("android.media.MediaExtractor")
+              ex = Extractor()
+              try:
+                  ex.setDataSource(str(path))
+                  facts = ["%s %d bytes, %d tracks" % (path.name, path.stat().st_size, ex.getTrackCount())]
+                  for index in range(ex.getTrackCount()):
+                      fmt = ex.getTrackFormat(index)
+                      facts.append("track %d %s" % (index, fmt.getString("mime")))
+                      ex.selectTrack(index)
+                      facts.append("  first pts before seek %d" % ex.getSampleTime())
+                      ex.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
+                      facts.append("  first pts after seek %d size %d" % (ex.getSampleTime(), ex.getSampleSize()))
+                      ex.unselectTrack(index)
+                  return " | ".join(facts)
+              finally:
+                  ex.release()
           def steps():
               try:
                   from nazel import muxer
@@ -352,6 +370,8 @@ jobs:
                   check("muxer is on the android path", bool(muxer.config.IS_ANDROID))
                   check("merge is offered", bool(muxer.available()))
                   video, audio = fixture("vid.mp4"), fixture("aud.m4a")
+                  check("video fixture", True, inspect(video))
+                  check("audio fixture", True, inspect(audio))
                   out = where() / "merged.mp4"
                   muxer.merge(video, audio, out)
                   check("merged file written", out.is_file() and out.stat().st_size > 0, out.stat().st_size)
