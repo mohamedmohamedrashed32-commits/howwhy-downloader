@@ -10,7 +10,7 @@ class JobStoreTest(TempHomeTest):
     def test_round_trip_and_running_jobs_restore_as_paused(self):
         store = jobs.JobStore()
         created = store.create("https://example.com/v", {
-            "id": "137", "audio_id": "140", "kind": "merge"}, "/jobs/a")
+            "id": "137", "audio_id": "140", "kind": "merge"}, "/jobs/a", "My title")
         partial = self.home / "app" / "jobs" / "a" / "media.mp4.part"
         partial.parent.mkdir(parents=True)
         partial.write_bytes(b"partial-data")
@@ -21,6 +21,7 @@ class JobStoreTest(TempHomeTest):
         self.assertEqual(item["percent"], 41)
         self.assertEqual(item["bytes"], 1024)
         self.assertEqual(item["folder"], "/jobs/a")
+        self.assertEqual(item["title"], "My title")
         self.assertEqual(partial.read_bytes(), b"partial-data")
 
     def test_invalid_state_is_rejected(self):

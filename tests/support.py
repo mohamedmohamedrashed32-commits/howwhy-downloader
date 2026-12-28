@@ -93,7 +93,12 @@ class FakeYtDlp:
                             .replace("%(title).100B", "Test")
                             .replace("%(id).40B", "tst")
                             .replace("%(ext)s", chosen[0]["ext"]))
-                path.write_bytes(b"x" * 100)
+                if chosen[0]["ext"] in ("mp4", "m4a", "mov"):
+                    path.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)
+                elif chosen[0]["ext"] == "webm":
+                    path.write_bytes(b"\x1a\x45\xdf\xa3" + b"x" * 2048)
+                else:
+                    path.write_bytes(b"x" * 2048)
                 for hook in self.params["progress_hooks"]:
                     hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100})
                     hook({"status": "finished"})

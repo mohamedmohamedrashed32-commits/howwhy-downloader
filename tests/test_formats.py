@@ -46,6 +46,12 @@ class BuildRows(unittest.TestCase):
                             "height": h} for h in (360, 1080, 720)], True)
         self.assertEqual([r["id"] for r in rows], ["1080", "720", "360"])
 
+    def test_instagram_unknown_progressive_mp4_is_kept(self):
+        rows = build_rows([{"format_id": "ig1", "ext": "mp4", "vcodec": "unknown",
+                            "acodec": "none", "height": 720, "filesize": 123456}], True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["id"], rows[0]["kind"]), ("ig1", "video"))
+
     def test_human_size(self):
         self.assertEqual(human_size(0), "الحجم غير معروف")
         self.assertEqual(human_size(2048), "2.0 ك.بايت")

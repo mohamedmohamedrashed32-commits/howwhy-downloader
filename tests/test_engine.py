@@ -62,7 +62,7 @@ class EngineTest(TempHomeTest):
 
     def test_scan_failure(self):
         state = self.scanned(error="ERROR: boom")
-        self.assertEqual(state.status, "فشل الفحص: boom")
+        self.assertEqual(state.status, "فشل الفحص: حصل خطأ أثناء العملية. راجع الرابط وحاول تاني.")
         self.assertFalse(state.busy)
 
     def test_download_one_file(self):
@@ -78,7 +78,8 @@ class EngineTest(TempHomeTest):
         state = self.scanned()
         self.assertTrue(state.rows)
         with mock.patch.object(muxer, "merge",
-                               side_effect=lambda v, a, out: Path(out).write_bytes(b"ok")):
+                               side_effect=lambda v, a, out, **kwargs: Path(out).write_bytes(
+                                   b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)):
             self.engine.download("137")
             self.wait_idle(self.engine)
         self.assertEqual(self.ytdlp.picked, ["137", "140"])
@@ -91,7 +92,7 @@ class EngineTest(TempHomeTest):
         self.wait_idle(self.engine)
         self.assertEqual(state.find_row("18")["state"], "failed")
         self.assertFalse(state.busy)
-        self.assertIn("network down", state.status)
+        self.assertIn("مشكلة في الاتصال بالإنترنت", state.status)
 
     def test_unknown_row(self):
         self.assertFalse(self.make().download("0"))
@@ -171,10 +172,94 @@ class EngineTest(TempHomeTest):
         self.assertFalse(root.exists())
         self.assertEqual(self.engine.job_store.get(job["id"])["state"], "cancelled")
 
+
+    def test_scan_can_start_while_download_queue_is_busy(self):
+        self.make()
+        self.engine.state.update(url=URL, title="before", rows=[{
+            "id": "140", "label": "audio", "meta": "m4a", "state": "idle",
+            "percent": 0, "kind": "audio"}], busy=True)
+        self.engine._active.add("simulated-active")
+        self.assertTrue(self.engine.scan(URL + "?new=1"))
+        self.wait_idle(self.engine)
+        self.assertEqual(self.engine.state.url, URL + "?new=1")
+
+
+    def test_clearing_url_invalidates_an_inflight_scan_result(self):
+        self.make()
+        started = threading.Event()
+        release = threading.Event()
+        original = self.engine._scan
+        def delayed(url, epoch):
+            started.set()
+            release.wait(2)
+            original(url, epoch)
+        with mock.patch.object(self.engine, "_scan", side_effect=delayed):
+            self.assertTrue(self.engine.scan(URL))
+            self.assertTrue(started.wait(1))
+            self.assertTrue(self.engine.set_url(""))
+            release.set()
+            self.engine.worker.join(3)
+        self.assertEqual(self.engine.state.url, "")
+        self.assertEqual(self.engine.state.rows, [])
+        self.assertEqual(self.engine.state.title, "")
+
+
+    def test_new_url_supersedes_an_inflight_scan(self):
+        self.make()
+        started = threading.Event()
+        release = threading.Event()
+        old_done = threading.Event()
+        original = self.engine._scan
+        def delayed(url, epoch):
+            try:
+                if url == URL:
+                    started.set()
+                    release.wait(2)
+                original(url, epoch)
+            finally:
+                if url == URL:
+                    old_done.set()
+        with mock.patch.object(self.engine, "_scan", side_effect=delayed):
+            self.assertTrue(self.engine.scan(URL))
+            self.assertTrue(started.wait(1))
+            self.assertTrue(self.engine.scan(URL + "?latest=1"))
+            deadline = time.monotonic() + 2
+            while self.engine.scan_running and time.monotonic() < deadline:
+                time.sleep(.01)
+            release.set()
+            self.assertTrue(old_done.wait(2))
+        self.assertEqual(self.engine.state.url, URL + "?latest=1")
+        self.assertTrue(self.engine.state.rows)
+
+    def test_job_keeps_its_own_title(self):
+        state = self.scanned()
+        state.title = "First title"
+        self.assertTrue(self.engine.download("140"))
+        self.wait_idle(self.engine)
+        record = __import__("nazel.downloads", fromlist=["list_downloads"]).list_downloads()[0]
+        self.assertEqual(record["title"], "First title")
+
+    def test_url_extraction_rejects_non_http_and_java_uri_text(self):
+        self.assertEqual(engine.extract_url("content://media/video/4"), "")
+        self.assertEqual(engine.extract_url("java.lang.IllegalArgumentException: Unknown URL <android.net.Uri>"), "")
+        self.assertEqual(engine.extract_url("شوف https://example.com/watch حلو"), "https://example.com/watch")
+
+    def test_mp4_placeholder_and_transport_stream_are_rejected(self):
+        self.make()
+        path = self.home / "fake.mp4"
+        path.write_bytes(b"x" * 20)
+        with self.assertRaises(OSError):
+            self.engine._validate_media(path)
+        path.write_bytes(b"\x47" + b"x" * 2048)
+        with self.assertRaises(OSError):
+            self.engine._validate_media(path)
+
     def test_options(self):
         opts = self.make().options(URL)
         self.assertNotIn("cookiefile", opts)
         self.assertEqual(opts["playlist_items"], "1")
+        self.assertEqual(opts["socket_timeout"], 2)
+        self.assertEqual(opts["retries"], 0)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")

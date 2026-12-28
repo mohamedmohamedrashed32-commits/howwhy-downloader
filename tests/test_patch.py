@@ -48,6 +48,8 @@ class PythonActivity {
             self.assertIn("CancelDownloadReceiver", manifest)
             self.assertIn("pending-share.txt", activity)
             self.assertIn("onNewIntent", activity)
+            self.assertIn("history.back()", activity)
+            self.assertIn("fetch('/api/state'", activity)
 
 
 if __name__ == "__main__":

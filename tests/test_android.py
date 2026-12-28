@@ -150,10 +150,14 @@ class PackagingTest(TempHomeTest):
         self.assertIn("android.numeric_version = 2004000", spec)
         self.assertIn("orientation = all", spec)
         self.assertIn("SYSTEM_ALERT_WINDOW", spec)
+        self.assertIn("presplash.filename", spec)
+        self.assertIn("icon.filename", spec)
+        self.assertTrue((ROOT / "android_src/com/nazel/downloader/OverlayBubble.java").is_file())
+        self.assertTrue((ROOT / "assets/presplash.png").is_file())
         self.assertIn("android.add_src = android_src", spec)
         extensions = spec.split("source.include_exts = ")[1].split("\n")[0].split(",")
         # regression: without pem, certifi has no CA file and every HTTPS scan fails
-        for needed in ("py", "html", "css", "js", "ttf", "pem"):
+        for needed in ("py", "html", "css", "js", "ttf", "pem", "png"):
             self.assertIn(needed, extensions)
 
     def test_runs_from_sourceless_pyc_like_the_apk(self):

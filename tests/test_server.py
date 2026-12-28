@@ -113,5 +113,39 @@ class ServerTest(TempHomeTest):
                              set(state))
 
 
+
+    def test_open_falls_back_to_share_when_no_view_handler_exists(self):
+        record = downloads.add("Clip", {"uri": "content://media/external/downloads/9",
+            "path": "", "display_name": "clip.mp4", "size": 2048,
+            "mime": "video/mp4"}, "video")
+        with mock.patch.object(config, "IS_ANDROID", True), \
+             mock.patch.object(server.android, "content_uri_exists", return_value=True), \
+             mock.patch.object(server.android, "open_content_uri",
+                               side_effect=RuntimeError("android.content.ActivityNotFoundException")), \
+             mock.patch.object(server.android, "share_content_uri") as share:
+            result = self.post("/api/downloads/open", {"id": record["id"]})
+        self.assertFalse(result["opened"])
+        self.assertTrue(result["shared"])
+        share.assert_called_once_with(record["uri"], "video/mp4")
+
+    def test_url_sync_endpoint_clears_results_and_is_cookie_protected(self):
+        state = self.server.engine.state
+        state.update(url="https://example.com/v", title="Old title", rows=[{
+            "id": "18", "label": "old", "meta": "mp4", "state": "idle",
+            "percent": 0, "kind": "video"}], busy=False)
+        self.assertTrue(self.post("/api/url", {"url": ""})["accepted"])
+        snapshot = json.load(self.open("/api/state"))
+        self.assertEqual((snapshot["url"], snapshot["title"], snapshot["video"]), ("", "", []))
+        self.assert_status(403, "/api/url", cookie=False, data=b'{"url":""}',
+                           headers={"Content-Type":"application/json"})
+
+    def test_overlay_status_route_is_protected(self):
+        self.assertIn("granted", json.load(self.open("/api/overlay/status")))
+        self.assert_status(403, "/api/overlay/status", cookie=False)
+        self.assertFalse(self.post("/api/overlay/request", {})["granted"])
+        self.assert_status(403, "/api/overlay/request", cookie=False, data=b"{}",
+                           headers={"Content-Type":"application/json"})
+
+
 if __name__ == "__main__":
     unittest.main()
