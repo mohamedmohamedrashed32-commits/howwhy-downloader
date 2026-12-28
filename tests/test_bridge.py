@@ -43,9 +43,13 @@ class BridgeTest(TempHomeTest):
             self.assertTrue(page.evaluate("document.fonts.check('15px Cairo')"))
             self.assertEqual(page.evaluate("document.getElementById('bar').style.width"), "42%")
 
-            # landscape puts the two lists side by side
+            # landscape: the controls hold one column, the two lists stack in the
+            # other, and the controls sit beside them rather than above
             video, audio = (page.locator(s).bounding_box() for s in ("#video", "#audio"))
-            self.assertLess(abs(video["y"] - audio["y"]), 5)
+            self.assertLess(abs(video["x"] - audio["x"]), 5)
+            self.assertLess(video["y"], audio["y"])
+            controls = page.locator("#input-card").bounding_box()
+            self.assertGreater(controls["x"], video["x"] + video["width"] - 5)
 
             # regression: the page never remembered the version and polled nonstop
             before = len(polls)
