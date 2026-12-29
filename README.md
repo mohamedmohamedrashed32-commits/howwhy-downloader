@@ -86,7 +86,6 @@ for it, and `main.py` must stay next to it for the same reason.
 | `FOREGROUND_SERVICE_DATA_SYNC` | Android 14+ requires a type for that service; this is the data-transfer type. |
 | `WAKE_LOCK` | keeps the processor on while a download runs with the screen off. |
 | `POST_NOTIFICATIONS` | the service must show a notification while it runs. Android 13+ asks you the first time. |
-| `SYSTEM_ALERT_WINDOW` | optional floating quick-launch bubble; requested only from Settings and shown only after the user grants it. |
 
 There is no storage permission: finished files are published through MediaStore,
 and the app's own files live in its private directory.
@@ -96,8 +95,9 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 
 ## Limitations, honestly
 
-- The queue limit is two concurrent downloads. Muxing is serialized and cannot
-  be paused while the muxer is running.
+- The queue limit is configurable from one to four concurrent downloads
+  (default two). Muxing is serialized and cannot be paused while the muxer is
+  running. The save-folder setting chooses a folder below Android's `Download/`.
 - A running job recovered after a process restart is marked paused; resume uses
   yt-dlp's partial-file continuation. Expired signed URLs can still fail and
   require a fresh scan.
@@ -109,13 +109,12 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 - The APK ships no JavaScript runtime, which yt-dlp needs for full YouTube
   support, so some YouTube qualities may be missing or fail.
 - Incoming text shares are registered and hand off the extracted URL to the
-  normal scan flow. Settings can request the overlay permission and the service
-  shows a small floating quick-launch bubble after it is granted. This is not
-  the larger floating format-picker panel; shared URLs still use the global
-  scan state rather than a dedicated share session.
-- The notification cancel receiver, overlay permission/bubble, orientation,
-  MediaStore open/delete/share, and force-stop partial-file recovery still need
-  physical-phone verification.
+  normal scan flow. The previous floating bubble and its overlay permission
+  have been removed. The requested translucent quality-picker share panel is
+  not implemented yet; shared URLs still use the global scan state.
+- The notification cancel receiver, share target, orientation, MediaStore
+  open/delete/share, and force-stop partial-file recovery still need physical-
+  phone verification. Cold-start time has not yet been measured.
   The app has never been run on a physical phone by its own CI.
   See `docs/ISSUES.md`.
 - The Termux/desktop mode (`tools/termux-run.sh`) runs the same Python without
