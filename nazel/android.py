@@ -58,6 +58,13 @@ def detach_thread():
 # ----- activity process
 def load_url(url):
     _activity_class.mOpenExternalLinksInBrowser = True
+    try:
+        _activity_class.mActivity.getWindow().setBackgroundDrawable(
+            _autoclass("android.graphics.drawable.ColorDrawable")(0xFF09090B))
+        if _activity_class.mWebView is not None:
+            _activity_class.mWebView.setBackgroundColor(0xFF09090B)
+    except Exception as error:
+        log("dark WebView background setup failed: %r" % (error,))
     _activity_class.loadUrl(url)  # posts to the UI thread itself
 
 
@@ -81,7 +88,9 @@ def show_splash():
             "<path d='M112 54v94m-40-38 40 40 40-40M62 170h100'/></g></svg></body>")
     try:
         from urllib.parse import quote
-        load_url("data:text/html;charset=utf-8," + quote(page))
+        activity = _autoclass("org.kivy.android.PythonActivity")
+        activity.mOpenExternalLinksInBrowser = True
+        activity.loadUrl("data:text/html;charset=utf-8," + quote(page))
     except Exception as error:
         log("splash failed: %r" % (error,))
 
@@ -271,35 +280,6 @@ def get_shared_text():
         return ""
 
 
-def can_draw_overlays():
-    if _context is None:
-        return False
-    try:
-        Settings = _autoclass("android.provider.Settings")
-        return bool(Settings.canDrawOverlays(_context))
-    except Exception as error:
-        log("overlay permission check failed: %r" % (error,))
-        return False
-
-
-def request_overlay_permission():
-    if _context is None:
-        return False
-    try:
-        Settings = _autoclass("android.provider.Settings")
-        Intent = _autoclass("android.content.Intent")
-        Uri = _autoclass("android.net.Uri")
-        if can_draw_overlays():
-            return True
-        intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + str(_context.getPackageName())))
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        _context.startActivity(intent)
-        return False
-    except Exception as error:
-        log("could not open overlay settings: %r" % (error,))
-        return False
-
 
 def is_activity_not_found(error):
     """Recognise Android's missing-handler exception without leaking Java text."""
@@ -307,29 +287,7 @@ def is_activity_not_found(error):
     return "activitynotfoundexception" in text or "no activity found" in text
 
 
-def show_overlay_bubble():
-    """Ask the Java helper to add its small, non-focusable floating bubble."""
-    if _context is None or not can_draw_overlays():
-        return False
-    try:
-        helper = _autoclass("com.nazel.downloader.OverlayBubble")
-        helper.show(_context)
-        return True
-    except Exception as error:
-        log("overlay bubble could not be shown: %r" % (error,))
-        return False
-
-
-def hide_overlay_bubble():
-    if _context is None:
-        return
-    try:
-        _autoclass("com.nazel.downloader.OverlayBubble").hide(_context)
-    except Exception as error:
-        log("overlay bubble could not be hidden: %r" % (error,))
-
-
-def save_to_downloads(source, kind="video"):
+def save_to_downloads(source, kind="video", folder="Nazel"):
     """Copy a finished file into Download/ through MediaStore (no permission)."""
     if _context is None:
         raise OSError("Android context is not ready")
@@ -338,7 +296,7 @@ def save_to_downloads(source, kind="video"):
     resolver = _context.getContentResolver()
     values = ContentValues()
     relative_path = "Download/%s/%s/" % (
-        config.DOWNLOAD_FOLDER, "Audio" if kind == "audio" else "Video")
+        str(folder or config.DOWNLOAD_FOLDER).strip("/"), "Audio" if kind == "audio" else "Video")
     display_name = source.name
     # MediaStore can contain duplicate display names; choose a free name before
     # inserting so the app never relies on provider-specific collision policy.
