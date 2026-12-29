@@ -7,12 +7,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import android, config, cookies, downloads, formats, jobs, muxer, sites, storage
+from . import android, config, cookies, downloads, formats, jobs, muxer, sites, storage, settings
 from .logs import log
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
-MAX_WORKERS = 2
 media_log = logging.getLogger("nazel.yt_dlp")
 
 
@@ -229,7 +228,7 @@ class Engine:
         return True
 
     def _dispatch_locked(self):
-        while self._queue and len(self._active) < MAX_WORKERS:
+        while self._queue and len(self._active) < settings.get()["max_workers"]:
             job_id = self._queue.pop(0)
             job = self.job_store.get(job_id)
             if not job or job["state"] not in ("queued", "paused"):
