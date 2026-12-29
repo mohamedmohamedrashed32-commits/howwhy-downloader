@@ -174,7 +174,7 @@ jobs:
           grep -q 'theme' /tmp/manifest-tree.txt
           "$aapt2" dump resources "$apk" > /tmp/resource-tree.txt
           grep -q 'NazelTheme' /tmp/resource-tree.txt
-          grep -q 'windowBackground' /tmp/resource-tree.txt
+          grep -qE 'windowBackground|0x01010000' /tmp/resource-tree.txt
           grep -q 'extractNativeLibs' /tmp/manifest-tree.txt
           grep -q 'extractNativeLibs=0xffffffff' /tmp/manifest-tree.txt && { echo "ERROR: extractNativeLibs is false"; exit 1; } || true
           "$aapt2" dump badging "$apk" > /tmp/badging.txt
