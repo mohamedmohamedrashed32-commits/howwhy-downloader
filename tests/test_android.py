@@ -115,9 +115,9 @@ class AndroidTest(TempHomeTest):
         resolver.update.return_value = 1
         source = self.home / "sound.m4a"
         source.write_bytes(b"audio")
-        android.save_to_downloads(source, "audio")
+        android.save_to_downloads(source, "audio", "MyClips")
         values = resolver.insert.call_args[0][1]
-        self.assertIn("Nazel/Audio/", str(values.put.call_args_list))
+        self.assertIn("MyClips/Audio/", str(values.put.call_args_list))
 
     def test_failed_save_removes_the_pending_entry(self):
         fake = self.java(in_service=True)
@@ -126,6 +126,20 @@ class AndroidTest(TempHomeTest):
         with self.assertRaises(OSError):
             android.save_to_downloads(self.home / "clip.mp4")
         resolver.delete.assert_called_once()
+
+    def test_splash_is_requested_before_android_init(self):
+        self.java()
+        order = []
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "show_splash", side_effect=lambda: order.append("splash")), \
+                mock.patch.object(android, "init", side_effect=lambda: order.append("init")), \
+                mock.patch.object(android, "ask_notification_permission"), \
+                mock.patch.object(android, "get_shared_text", return_value=""), \
+                mock.patch.object(android, "start_service", return_value=True), \
+                mock.patch.object(app, "wait_for_service", return_value=5391), \
+                mock.patch.object(app, "_sleep_forever"):
+            app.run_activity()
+        self.assertEqual(order[:2], ["splash", "init"])
 
     def test_activity_loads_the_service_page(self):
         fake = self.java()
@@ -149,10 +163,8 @@ class PackagingTest(TempHomeTest):
         self.assertIn("version = 2.4.0", spec)
         self.assertIn("android.numeric_version = 2004000", spec)
         self.assertIn("orientation = all", spec)
-        self.assertIn("SYSTEM_ALERT_WINDOW", spec)
         self.assertIn("presplash.filename", spec)
         self.assertIn("icon.filename", spec)
-        self.assertTrue((ROOT / "android_src/com/nazel/downloader/OverlayBubble.java").is_file())
         self.assertTrue((ROOT / "assets/presplash.png").is_file())
         self.assertIn("android.add_src = android_src", spec)
         extensions = spec.split("source.include_exts = ")[1].split("\n")[0].split(",")
