@@ -11,7 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, cookies, downloads, android
+from . import config, cookies, downloads, android, settings
 from .logs import log
 
 MAX_BODY = 1024 * 1024
@@ -107,8 +107,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(state.snapshot())
         if url.path == "/api/jobs":
             return self._json({"jobs": state_engine_jobs(self.server.engine)})
-        if url.path == "/api/overlay/status":
-            return self._json({"granted": bool(config.IS_ANDROID and android.can_draw_overlays())})
+        if url.path == "/api/settings":
+            return self._json(settings.get())
         if url.path == "/api/downloads":
             records = downloads.list_downloads()
             for record in records:
@@ -162,11 +162,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"accepted": engine.set_url(value)})
         if path == "/api/scan":
             return self._json({"accepted": engine.scan(str(payload.get("url", "")))})
-        if path == "/api/overlay/request":
-            if not config.IS_ANDROID:
-                return self._json({"granted": False, "error": "الفقاعة متاحة على أندرويد فقط"})
-            granted = android.request_overlay_permission()
-            return self._json({"granted": bool(granted)})
+        if path == "/api/settings":
+            try:
+                result = settings.update(payload.get("max_workers"), payload.get("download_folder"))
+                return self._json({"saved": True, "settings": result})
+            except ValueError as error:
+                return self._json({"saved": False, "error": str(error)})
         if path == "/api/download":
             return self._json({"accepted": engine.download(str(payload.get("id", "")))})
         if path == "/api/jobs/pause":
