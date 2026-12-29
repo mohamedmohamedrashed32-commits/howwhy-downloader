@@ -11,8 +11,8 @@ The bootstrap, activity and manifest changes are deliberate and recorded in the 
      token is not left in the back stack.
   4. The activity forwards ACTION_SEND text to the service-private handoff file,
      including shares delivered while the activity is already alive.
-  5. The manifest registers the text/plain share target and cancel receiver;
-     buildozer.spec declares SYSTEM_ALERT_WINDOW for the planned overlay.
+  5. The manifest registers the text/plain share target and cancel receiver.
+  6. The activity and WebView use an obsidian background before navigation.
   6. The manifest template stops forcing usesCleartextTraffic="true" and points
      at the app's network security config instead, which permits cleartext for
      127.0.0.1 and localhost only. A blanket attribute would let the WebView
@@ -41,72 +41,31 @@ def replace(path, old, new, label):
     print("patched", label)
 
 
-DOUBLED_QUOTE = re.compile(r'(?:\w""|""\w)')
-OVERRIDE_PRIVATE = re.compile(r"@Override[ \t]*\r?\n[ \t]*private[ \t]")
-ONNEWINTENT_DECL = re.compile(r"(?:public|protected|private)[ \t]+void[ \t]+onNewIntent[ \t]*\(")
 
-
-def strip_java_noise(text):
-    """Drop string literals, char literals and comments so structural checks see code only."""
-    out = []
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch in ('"', "'"):
-            quote = ch
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                if text[i] == quote:
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def validate_java(text, path):
-    """Refuse to leave generated Java that cannot compile; the unit job then fails fast."""
-    problems = []
-    for match in DOUBLED_QUOTE.finditer(text):
-        line = text.count("\n", 0, match.start()) + 1
-        snippet = text[max(0, match.start() - 40):match.end() + 40].strip()
-        problems.append("doubled quote at line %d: %s" % (line, snippet))
-    for match in OVERRIDE_PRIVATE.finditer(text):
-        line = text.count("\n", 0, match.start()) + 1
-        problems.append("@Override on a private method at line %d" % line)
-    declarations = ONNEWINTENT_DECL.findall(text)
-    if len(declarations) != 1:
-        problems.append("expected exactly one onNewIntent declaration, found %d" % len(declarations))
-    code = strip_java_noise(text)
-    for opener, closer, name in (("{", "}", "braces"), ("(", ")", "parentheses")):
+def validate_java(text, path="generated PythonActivity.java"):
+    """Fail the build before javac if generated activity source is malformed."""
+    if re.search(r'(?:\w""|""\w)', text):
+        raise SystemExit("generated Java contains a doubled quote sequence: %s" % path)
+    if re.search(r"@Override\s+private\s+(?:final\s+)?[\w<>\[\].?]+\s+\w+\s*\(", text):
+        raise SystemExit("generated Java has @Override on a private method: %s" % path)
+    if len(re.findall(r"\b(?:public|protected)\s+void\s+onNewIntent\s*\(", text)) != 1:
+        raise SystemExit("generated Java must declare onNewIntent exactly once (found %d): %s" % (len(re.findall(r"\b(?:public|protected)\s+void\s+onNewIntent\s*\(", text)), path))
+    # Strip comments and string/char literals before delimiter validation.
+    clean = re.sub(r'"(?:\\.|[^"\\])*"', "STRING", text)
+    clean = re.sub(r"/\*.*?\*/|//[^\n]*", " ", clean, flags=re.S)
+    clean = re.sub(r"'(?:\\.|[^'\\])*'", "CHAR", clean)
+    for left, right in (("{", "}"), ("(", ")")):
         depth = 0
-        for ch in code:
-            if ch == opener:
+        for char in clean:
+            if char == left:
                 depth += 1
-            elif ch == closer:
+            elif char == right:
                 depth -= 1
                 if depth < 0:
-                    break
-        if depth != 0:
-            problems.append("%s do not balance (depth %d)" % (name, depth))
-    if problems:
-        raise SystemExit("generated Java failed validation (%s):\n  %s"
-                         % (path.name, "\n  ".join(problems)))
-    print("validated generated Java: no doubled quotes, no @Override on a private method, "
-          "one onNewIntent, balanced braces and parentheses")
+                    raise SystemExit("generated Java delimiter imbalance: %s" % path)
+        if depth:
+            raise SystemExit("generated Java delimiter imbalance: %s" % path)
+    return True
 
 
 def main(argv):
@@ -122,7 +81,12 @@ def main(argv):
     # back: register the platform callback where it exists
     replace(activity,
             "            setContentView(mLayout);\n",
-            """            setContentView(mLayout);
+            """            getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0xFF09090B));
+            if (mWebView != null) {
+                mWebView.setBackgroundColor(0xFF09090B);
+            }
+            setContentView(mLayout);
 
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -149,7 +113,6 @@ def main(argv):
             // Go back if there is web page history behind,""",
             "back: WebView screen history below API 33")
 
-    text = activity.read_text()
     back_method = """    private void handleNazelBack() {
         if (mWebView == null) {
             moveTaskToBack(true);
@@ -168,16 +131,15 @@ def main(argv):
     }
 
 """
-    annotated = """    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {"""
-    plain = "    public boolean onKeyDown(int keyCode, KeyEvent event) {"
-    if annotated in text:
-        text = text.replace(annotated, back_method + annotated, 1)
-    elif plain in text:
-        text = text.replace(plain, back_method + plain, 1)
+    annotated_anchor = "    @Override\n    public boolean onKeyDown(int keyCode, KeyEvent event) {"
+    plain_anchor = "    public boolean onKeyDown(int keyCode, KeyEvent event) {"
+    text = activity.read_text()
+    if annotated_anchor in text:
+        activity.write_text(text.replace(annotated_anchor, back_method + annotated_anchor, 1))
+    elif plain_anchor in text:
+        activity.write_text(text.replace(plain_anchor, back_method + plain_anchor, 1))
     else:
         raise SystemExit("patch anchor missing: activity onKeyDown for the back handler")
-    activity.write_text(text)
     print("patched back: shared history handler")
 
     # clear history once the real page has loaded
@@ -194,10 +156,8 @@ def main(argv):
             "history cleared after the real page loads")
 
     # Forward shares delivered to an already-running activity to the service.
-    # The webview template already declares onNewIntent for its listener list, so
-    # the bridge goes inside that method when it exists: a second declaration does
-    # not compile. It is inserted first in the body, before the template's early
-    # return, so a share is still written when no listener is registered.
+    # The webview template already declares onNewIntent, so the bridge goes inside
+    # that method: a second declaration does not compile.
     text = activity.read_text()
     if "pending-share.txt" not in text:
         share_body = """        super.onNewIntent(intent);
@@ -224,6 +184,7 @@ def main(argv):
         if existing:
             cut = existing.end()
             text = text[:cut] + share_body + text[cut:]
+            activity.write_text(text)
             print("patched activity: share bridge injected into the existing onNewIntent")
         else:
             share_bridge = """
@@ -236,8 +197,8 @@ def main(argv):
             if not method_anchor:
                 raise SystemExit("patch anchor missing: activity onKeyDown for onNewIntent")
             text = text[:method_anchor.start()] + share_bridge + text[method_anchor.start():]
+            activity.write_text(text)
             print("patched activity: incoming shares also reach an already-running process")
-        activity.write_text(text)
 
     # 4. no blanket cleartext: the network security config decides
     manifest = root / "pythonforandroid/bootstraps/webview/build/templates/AndroidManifest.tmpl.xml"
@@ -267,8 +228,28 @@ def main(argv):
         if "</application>" not in text:
             raise SystemExit("patch anchor missing: application closing tag")
         text = text.replace("</application>", receiver + "</application>", 1)
+    # Give the activity a dark window theme before Android creates the WebView.
+    activity_tag = re.search(r"<activity\b[^>]*>", text)
+    if not activity_tag:
+        raise SystemExit("patch anchor missing: activity theme")
+    tag = activity_tag.group(0)
+    if re.search(r"android:theme=\"[^\"]*\"", tag):
+        themed = re.sub(r"android:theme=\"[^\"]*\"",
+                        'android:theme="@style/NazelTheme"', tag, count=1)
+    else:
+        themed = tag[:-1] + ' android:theme="@style/NazelTheme">'
+    text = text[:activity_tag.start()] + themed + text[activity_tag.end():]
+    resource_dir = root / "pythonforandroid/bootstraps/webview/build/src/main/res/values"
+    resource_dir.mkdir(parents=True, exist_ok=True)
+    (resource_dir / "nazel_theme.xml").write_text(        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<resources><style name="NazelTheme" parent="@android:style/Theme.Material.Light.NoActionBar">'
+        '<item name="android:windowBackground">#09090B</item>'
+        '<item name="android:statusBarColor">#09090B</item>'
+        '<item name="android:navigationBarColor">#09090B</item>'
+        '<item name="android:windowLightStatusBar">false</item>'
+        '</style></resources>')
     manifest.write_text(text)
-    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver"):
+    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver", "@style/NazelTheme"):
         if marker not in text:
             raise SystemExit("manifest patch missing marker: " + marker)
     print("patched manifest: share target and notification cancel receiver")
@@ -277,7 +258,7 @@ def main(argv):
     for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'"):
         if marker not in text:
             raise SystemExit("patch marker missing after patching: " + marker)
-    validate_java(text, activity)
+    validate_java(text, str(activity))
     print("all patches verified in the source")
 
 
