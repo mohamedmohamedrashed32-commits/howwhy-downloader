@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import FakeYtDlp, TempHomeTest, YT_FORMATS
-from nazel import config, engine, muxer, storage
+from nazel import config, engine, muxer, storage, settings
 from nazel.state import State
 
 URL = "https://example.com/v"
@@ -37,6 +37,8 @@ class EngineTest(TempHomeTest):
                          self.home / "Downloads" / "Nazel" / "Video")
         self.assertEqual(storage.download_target("audio"),
                          self.home / "Downloads" / "Nazel" / "Audio")
+        self.assertEqual(storage.download_target("video", "Clips/Archive"),
+                         self.home / "Downloads" / "Clips" / "Archive" / "Video")
 
     def test_scan(self):
         state = self.scanned()
@@ -139,6 +141,34 @@ class EngineTest(TempHomeTest):
             self.assertEqual(started, [j["id"] for j in self.engine.list_jobs()])
 
 
+
+    def test_dispatch_uses_saved_worker_limit(self):
+        self.make()
+        settings.update(1, None)
+        self.engine.state.url = URL
+        self.engine.state.rows = [
+            {"id": str(index), "label": str(index), "meta": "audio",
+             "state": "idle", "percent": 0, "kind": "audio"}
+            for index in range(2)
+        ]
+        release = threading.Event()
+        started = []
+        def blocked(job_id):
+            started.append(job_id)
+            release.wait(2)
+            with self.engine._lock:
+                self.engine._active.discard(job_id)
+                self.engine._dispatch_locked()
+        with mock.patch.object(self.engine, "_run_job", side_effect=blocked):
+            self.assertTrue(self.engine.download("0"))
+            self.assertTrue(self.engine.download("1"))
+            self.assertEqual(len(self.engine._active), 1)
+            self.assertEqual(len(self.engine._queue), 1)
+            release.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and len(started) < 2:
+                time.sleep(.01)
+            self.assertEqual(len(started), 2)
 
     def test_queued_job_can_pause_resume_and_cancel(self):
         self.make()
