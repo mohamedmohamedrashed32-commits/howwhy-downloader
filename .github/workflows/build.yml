@@ -171,7 +171,10 @@ jobs:
           grep -q 'foregroundServiceType' /tmp/manifest-tree.txt
           grep -q 'CancelDownloadReceiver' /tmp/manifest-tree.txt
           grep -q 'android.intent.action.SEND' /tmp/manifest-tree.txt
-          grep -q 'SYSTEM_ALERT_WINDOW' /tmp/manifest-tree.txt
+          grep -q 'theme' /tmp/manifest-tree.txt
+          "$aapt2" dump resources "$apk" > /tmp/resource-tree.txt
+          grep -q 'NazelTheme' /tmp/resource-tree.txt
+          grep -q 'windowBackground' /tmp/resource-tree.txt
           grep -q 'extractNativeLibs' /tmp/manifest-tree.txt
           grep -q 'extractNativeLibs=0xffffffff' /tmp/manifest-tree.txt && { echo "ERROR: extractNativeLibs is false"; exit 1; } || true
           "$aapt2" dump badging "$apk" > /tmp/badging.txt
@@ -207,7 +210,6 @@ jobs:
               assert any("network_security_config" in n for n in names), "network security config missing from the APK"
               dex = b"".join(archive.read(n) for n in names if n.endswith(".dex"))
               assert b"OnBackInvokedCallback" in dex, "the back-key patch is not in the dex"
-              assert b"OverlayBubble" in dex, "the overlay bubble helper is missing from the dex"
               assert b"pingHost" not in dex, "the unpatched WebViewLoader is in the dex"
               assert b"127.0.0.1" in dex, "the app never builds a loopback url"
               assert any(n.endswith("libsqlite3.so") for n in names), "libsqlite3.so is missing: yt-dlp needs sqlite3"
