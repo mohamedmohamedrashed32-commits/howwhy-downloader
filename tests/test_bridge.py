@@ -81,16 +81,17 @@ class BridgeTest(TempHomeTest):
             page.wait_for_timeout(1500)
             self.assertLessEqual(len(polls) - before, 1)
 
-            node = page.query_selector(GO)
             page.click(GO)
             self.assertTrue(got.wait(5))
             self.assertEqual(tapped, ["137"])
 
-            state.set_row("137", state="active", percent=37)
-            page.wait_for_function("document.querySelector('%s').textContent === '37%%'" % GO)
-            self.assertTrue(node.evaluate("n => n.isConnected"), "row was rebuilt")
-            state.set_row("137", state="done", percent=100)
-            page.wait_for_function("document.querySelector('%s').textContent === 'تم'" % GO)
+            # An accepted download hands off to the Downloads screen: the page
+            # clears the url and both format lists instead of keeping the row.
+            page.wait_for_function(
+                "document.querySelector('#screen-downloads').classList.contains('active')")
+            self.assertEqual(page.locator("#url").input_value(), "")
+            self.assertEqual(page.evaluate("document.querySelectorAll('#video .item').length"), 0)
+            self.assertEqual(page.evaluate("document.querySelectorAll('#audio .item').length"), 0)
             self.assertEqual(errors, [])
             browser.close()
 
