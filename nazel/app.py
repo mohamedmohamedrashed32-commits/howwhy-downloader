@@ -43,17 +43,9 @@ def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
 
 
 def _sleep_forever(running=None):
-    """Keep the process alive and reconcile the optional overlay on main."""
+    """Keep the process alive; the service owns the persistent server."""
     while True:
-        if running is not None:
-            try:
-                if android.can_draw_overlays():
-                    android.show_overlay_bubble()
-                else:
-                    android.hide_overlay_bubble()
-            except Exception as error:
-                log("overlay monitor failed: %r" % (error,))
-        time.sleep(1.0 if running is not None else 3600)
+        time.sleep(3600)
 
 
 def run_service():
@@ -83,8 +75,8 @@ def run_activity():
     token = files.load_token()  # created before the service can race for it
     port = 0
     if config.IS_ANDROID:
-        android.init()
         android.show_splash()
+        android.init()
         android.ask_notification_permission()
         shared_text = android.get_shared_text()
         if shared_text:
