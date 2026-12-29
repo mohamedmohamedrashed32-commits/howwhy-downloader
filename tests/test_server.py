@@ -38,6 +38,14 @@ class ServerTest(TempHomeTest):
         self.assertEqual(caught.exception.code, code)
         caught.exception.close()
 
+    def test_download_ui_uses_inline_search_and_exposes_download_settings(self):
+        page = self.open("/").read().decode()
+        self.assertIn('id="scan" class="search-button"', page)
+        self.assertNotIn("فحص الرابط</span>", page)
+        self.assertIn('id="max-workers"', page)
+        self.assertIn('id="download-folder"', page)
+        self.assertNotIn("الفقاعة العائمة", page)
+
     def test_boot_sets_the_cookie_and_serves_the_page(self):
         jar = CookieJar()
         browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
@@ -139,11 +147,12 @@ class ServerTest(TempHomeTest):
         self.assert_status(403, "/api/url", cookie=False, data=b'{"url":""}',
                            headers={"Content-Type":"application/json"})
 
-    def test_overlay_status_route_is_protected(self):
-        self.assertIn("granted", json.load(self.open("/api/overlay/status")))
-        self.assert_status(403, "/api/overlay/status", cookie=False)
-        self.assertFalse(self.post("/api/overlay/request", {})["granted"])
-        self.assert_status(403, "/api/overlay/request", cookie=False, data=b"{}",
+    def test_settings_route_is_protected_and_persists_values(self):
+        saved = self.post("/api/settings", {"max_workers": 4, "download_folder": "Clips"})
+        self.assertTrue(saved["saved"])
+        self.assertEqual(saved["settings"], {"max_workers": 4, "download_folder": "Clips"})
+        self.assertEqual(json.load(self.open("/api/settings")), saved["settings"])
+        self.assert_status(403, "/api/settings", cookie=False, data=b'{}',
                            headers={"Content-Type":"application/json"})
 
 
