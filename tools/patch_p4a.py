@@ -229,7 +229,7 @@ def main(argv):
             raise SystemExit("patch anchor missing: application closing tag")
         text = text.replace("</application>", receiver + "</application>", 1)
     # Give the activity a dark window theme before Android creates the WebView.
-    activity_tag = re.search(r"<activity\b[^>]*>", text)
+    activity_tag = re.search(r"<activity\b(?:\{\{.*?\}\}|\{\%.*?\%\}|[^>{])*?>", text, re.DOTALL)
     if not activity_tag:
         raise SystemExit("patch anchor missing: activity theme")
     tag = activity_tag.group(0)
