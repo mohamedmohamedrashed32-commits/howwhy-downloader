@@ -132,7 +132,7 @@ button:disabled { cursor: default; opacity: .62; }
   width: 100%;
   min-width: 0;
   height: 52px;
-  padding: 0 14px 0 48px;
+  padding: 0 48px 0 48px;
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-input);
   outline: none;
@@ -156,6 +156,21 @@ button:disabled { cursor: default; opacity: .62; }
   background: transparent;
   font: 400 24px/1 system-ui, sans-serif;
 }
+
+.search-button {
+  position: absolute; top: 4px; right: 5px; display: grid; place-items: center;
+  width: 42px; height: 44px; padding: 0; border: 0; border-radius: 12px;
+  color: var(--text-primary); background: transparent;
+}
+.search-button svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.search-button.working { opacity: .5; }
+.settings-input, .settings-select {
+  width: 100%; min-height: 48px; padding: 0 12px; border: 1px solid var(--glass-border);
+  border-radius: var(--radius-input); color: var(--text-primary); background: var(--glass-input);
+  outline: none; font: inherit;
+}
+.settings-select { direction: rtl; }
+
 .primary, .secondary {
   display: flex;
   align-items: center;
@@ -311,8 +326,7 @@ textarea { display: block; width: 100%; min-height: 112px; padding: 12px; resize
   <section id="screen-download" class="screen active" aria-label="التحميل">
     <section class="glass input-card">
       <div class="section-heading"><span class="heading-icon">↗</span><div><h2>رابط التحميل</h2><p>الصق رابط الفيديو أو المنشور</p></div></div>
-      <div class="url-wrap"><input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"><button id="url-clear" class="clear-button" aria-label="مسح الرابط">×</button></div>
-      <button id="scan" class="primary"><span>فحص الرابط</span><span class="button-arrow">↓</span></button>
+      <div class="url-wrap"><input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"><button id="scan" class="search-button" aria-label="فحص الرابط" title="فحص الرابط"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button><button id="url-clear" class="clear-button" aria-label="مسح الرابط">×</button></div>
       <div class="progress-line"><div class="bar"><i id="bar"></i></div><span id="progress-number" dir="ltr">0%</span></div>
       <div class="status-wrap"><span class="status-dot"></span><div class="status" id="status" aria-live="polite"></div></div>
       <div id="feedback" class="feedback" aria-live="polite"></div>
@@ -348,9 +362,13 @@ textarea { display: block; width: 100%; min-height: 112px; padding: 12px; resize
       <p class="hint">لو ظهر رفض 429 أو طلب تسجيل الدخول، جرّب كوكيز حديثة. لو ظهر خطأ شبكة، افحص اتصال الإنترنت.</p>
     </section>
     <section class="glass settings-card">
-      <div class="settings-heading"><span class="cookie-symbol">◉</span><div><h2>الفقاعة العائمة</h2><small id="overlay-status">حالة الصلاحية غير معروفة</small></div></div>
-      <p class="hint">تظهر فقاعة صغيرة فوق التطبيقات لفتح نازل بسرعة. أندرويد هيطلب منك تفعيل الظهور فوق التطبيقات.</p>
-      <button id="overlay-enable" class="secondary">إعداد صلاحية الظهور فوق التطبيقات</button>
+      <div class="settings-heading"><span class="cookie-symbol">◉</span><div><h2>التنزيلات</h2><small>تحكم في عدد التنزيلات ومكان حفظها</small></div></div>
+      <label class="label" for="max-workers">أقصى عدد تنزيلات متزامنة</label>
+      <select id="max-workers" class="settings-select"><option value="1">1 تنزيل</option><option value="2">2 تنزيل</option><option value="3">3 تنزيلات</option><option value="4">4 تنزيلات</option></select>
+      <label class="label" for="download-folder">اسم المجلد داخل Download</label>
+      <input id="download-folder" class="settings-input" type="text" value="Nazel" maxlength="120" dir="ltr" autocomplete="off">
+      <button id="settings-save" class="primary small">حفظ الإعدادات</button>
+      <p class="hint">هيتحفظ الفيديو والصوت داخل مجلدين فرعيين Video وAudio.</p>
     </section>
     <section class="glass settings-card about-card"><div><h2>Nazel</h2><p>الإصدار 2.4.0</p></div><span class="about-mark">N</span></section>
     <div id="settings-feedback" class="feedback" aria-live="polite"></div>
