@@ -165,18 +165,20 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
   share session are still outstanding.
 - Added a Java notification receiver and private command-file watcher for
   cancel-all. The notification action and service restart behavior need a phone.
-- `SYSTEM_ALERT_WINDOW` is declared and permission helpers exist, but no overlay
-  window is created. Do not treat the floating panel as complete.
+- The old floating bubble and `SYSTEM_ALERT_WINDOW` permission have been
+  removed. The requested translucent share-target format picker remains
+  unimplemented; the existing ACTION_SEND path still opens the normal app UI.
 - Still needs a phone: force-stop/resume proof with `.part` sizes, concurrent
   real downloads, MediaStore URI open/delete/share, notification action, share
-  target, orientation, and notification permission denial.
+  target, orientation, and notification permission denial. The share-target
+  panel, cold-start measurement, and resume investigation need device logs.
 
 
 ## 2.4.0 fix pass (2026-12-28)
 
 - Replaced the Arabic UI font with locally served Noto Kufi Arabic, set the
   body to 16px, and changed the app title to `Nazel`. Removed the header
-  cookies shortcut; cookies and overlay controls now live in Settings.
+  cookies shortcut; cookies and download controls now live in Settings.
 - Split the single page into Download, Downloads and Settings screens with
   in-page history navigation. Android Back now checks WebView history before
   moving the activity to the background. Format cards are hidden until rows
@@ -186,8 +188,8 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
   generations prevent an older in-flight scan from repainting after a clear or
   newer URL. Existing API routes and field names remain.
 - Removed the UI busy gate that blocked idle rows during an active download;
-  the UI can now submit more jobs to the existing two-worker FIFO queue, and
-  scans are allowed while downloads run.
+  the UI can submit more jobs to the configurable FIFO queue, and scans are
+  allowed while downloads run.
 - Stored the title on each job and used it when writing the downloads index.
   UI job lookup now uses URL plus format ID, avoiding cross-site format-ID
   collisions.
@@ -199,11 +201,11 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
   cancellation feedback immediate. Network errors, YouTube refusals and
   missing JavaScript runtime errors now have separate Arabic messages; raw
   exception details stay in the log.
-- Added a Settings-only overlay permission request and a service-owned Java
-  quick-launch bubble. It opens Nazel; it is not the separate share-format
-  panel and does not introduce a dedicated share scan session.
+- Removed the floating bubble, overlay permission, and overlay Settings row.
+  Added stored controls for one-to-four workers and a configurable Download
+  subfolder; the MediaStore relative path now follows that setting.
 - Added a matching dark presplash/icon asset and aligned the in-WebView splash.
 - Host verification: unit tests, Python compilation and JavaScript syntax.
-  Still needs a phone: overlay grant/revoke and bubble lifecycle, native Back,
+  Still needs a phone: native Back,
   presplash appearance, notification cancellation timing, real HLS rejection,
   and MediaStore open/share/delete fallback. APK build not run in this pass.
