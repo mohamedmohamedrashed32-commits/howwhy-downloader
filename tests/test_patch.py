@@ -11,6 +11,10 @@ SPEC.loader.exec_module(PATCH)
 
 
 class P4aPatchTest(unittest.TestCase):
+    def test_java_guard_rejects_bad_source(self):
+        with self.assertRaises(SystemExit):
+            PATCH.validate_java("class A { protected void onNewIntent() {} // unmatched brace")
+
     def test_manifest_additions_and_new_intent_bridge_are_explicit(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -50,6 +54,9 @@ class PythonActivity {
             self.assertIn("onNewIntent", activity)
             self.assertIn("history.back()", activity)
             self.assertIn("fetch('/api/state'", activity)
+            self.assertIn("@style/NazelTheme", manifest)
+            theme = root / "pythonforandroid/bootstraps/webview/build/src/main/res/values/nazel_theme.xml"
+            self.assertIn('<item name="android:windowBackground">#09090B</item>', theme.read_text())
 
 
 if __name__ == "__main__":
