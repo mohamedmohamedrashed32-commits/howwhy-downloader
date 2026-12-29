@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050506">
+<title>Nazel</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="header">
+    <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg></div>
+    <div class="brand-copy"><h1>Nazel</h1><p>نزّل الفيديو بصوته، أو الصوت لوحده</p></div>
+    <span class="version-chip">2.4.0</span>
+  </header>
+
+  <div id="offline" class="offline hidden"><span class="dot"></span><span>مفيش اتصال بالسيرفر، بيحاول تاني</span></div>
+
+  <section id="screen-download" class="screen active" aria-label="التحميل">
+    <section class="glass input-card">
+      <div class="section-heading"><span class="heading-icon">↗</span><div><h2>رابط التحميل</h2><p>الصق رابط الفيديو أو المنشور</p></div></div>
+      <div class="url-wrap"><input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"><button id="scan" class="search-button" aria-label="فحص الرابط" title="فحص الرابط"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button><button id="url-clear" class="clear-button" aria-label="مسح الرابط">×</button></div>
+      <div class="progress-line"><div class="bar"><i id="bar"></i></div><span id="progress-number" dir="ltr">0%</span></div>
+      <div class="status-wrap"><span class="status-dot"></span><div class="status" id="status" aria-live="polite"></div></div>
+      <div id="feedback" class="feedback" aria-live="polite"></div>
+    </section>
+    <section id="title-strip" class="glass title-strip hidden"><span class="eyebrow">المقطع</span><div id="media-title"></div></section>
+    <div id="formats-area" class="formats-column hidden">
+      <section id="video-card" class="glass format-card hidden">
+        <div class="list-head"><div class="format-icon">▣</div><div class="format-title"><h2>فيديو</h2><span>ملف واحد</span></div><span class="count" id="count-video">0</span></div>
+        <div class="items" id="video"></div>
+      </section>
+      <section id="audio-card" class="glass format-card hidden">
+        <div class="list-head"><div class="format-icon audio-icon">♫</div><div class="format-title"><h2>صوت</h2><span>بدون فيديو</span></div><span class="count" id="count-audio">0</span></div>
+        <div class="items" id="audio"></div>
+      </section>
+    </div>
+  </section>
+
+  <section id="screen-downloads" class="screen" aria-label="التنزيلات">
+    <section class="glass format-card downloads-card">
+      <div class="list-head"><div class="format-icon">↓</div><div class="format-title"><h2>التنزيلات</h2><span>الملفات المحفوظة على الجهاز</span></div><span class="count" id="count-downloads">0</span></div>
+      <div id="downloads-feedback" class="feedback" aria-live="polite"></div>
+      <div class="items" id="downloads-list"><div class="empty">لسه مفيش ملفات محفوظة.</div></div>
+    </section>
+  </section>
+
+  <section id="screen-settings" class="screen" aria-label="الإعدادات">
+    <section id="cookies-card" class="glass cookies-card">
+      <div class="settings-heading"><span class="cookie-symbol">◈</span><div><h2>كوكيز YouTube</h2><small id="cookie-status"></small></div></div>
+      <label class="label" for="cookie-text">الصق محتوى ملف الكوكيز بصيغة Netscape</label>
+      <textarea id="cookie-text" dir="ltr" placeholder="# Netscape HTTP Cookie File" spellcheck="false"></textarea>
+      <div class="row"><button id="cookie-save" class="primary small">حفظ</button><button id="cookie-clear" class="secondary small">مسح</button></div>
+      <p class="hint">الكوكيز بتتخزن على الجهاز بس. صدّرها من المتصفح بعد تسجيل الدخول إلى YouTube، ولا تشاركها مع أي حد.</p>
+      <p class="hint">لو ظهر رفض 429 أو طلب تسجيل الدخول، جرّب كوكيز حديثة. لو ظهر خطأ شبكة، افحص اتصال الإنترنت.</p>
+    </section>
+    <section class="glass settings-card">
+      <div class="settings-heading"><span class="cookie-symbol">◉</span><div><h2>التنزيلات</h2><small>تحكم في عدد التنزيلات ومكان حفظها</small></div></div>
+      <label class="label" for="max-workers">أقصى عدد تنزيلات متزامنة</label>
+      <select id="max-workers" class="settings-select"><option value="1">1 تنزيل</option><option value="2">2 تنزيل</option><option value="3">3 تنزيلات</option><option value="4">4 تنزيلات</option></select>
+      <label class="label" for="download-folder">اسم المجلد داخل Download</label>
+      <input id="download-folder" class="settings-input" type="text" value="Nazel" maxlength="120" dir="ltr" autocomplete="off">
+      <button id="settings-save" class="primary small">حفظ الإعدادات</button>
+      <p class="hint">هيتحفظ الفيديو والصوت داخل مجلدين فرعيين Video وAudio.</p>
+    </section>
+    <section class="glass settings-card about-card"><div><h2>Nazel</h2><p>الإصدار 2.4.0</p></div><span class="about-mark">N</span></section>
+    <div id="settings-feedback" class="feedback" aria-live="polite"></div>
+  </section>
+</main>
+<nav class="bottom-nav" aria-label="التنقل الرئيسي">
+  <button class="nav-item active" data-screen="download" aria-current="page"><span>↓</span><small>التحميل</small></button>
+  <button class="nav-item" data-screen="downloads"><span>▤</span><small>التنزيلات</small></button>
+  <button class="nav-item" data-screen="settings"><span>⚙</span><small>الإعدادات</small></button>
+</nav>
+<script src="/app.js"></script>
+</body>
+</html>
