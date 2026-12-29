@@ -124,7 +124,7 @@ button:disabled { cursor: default; opacity: .62; }
   width: 100%;
   min-width: 0;
   height: 52px;
-  padding: 0 14px 0 48px;
+  padding: 0 48px 0 48px;
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-input);
   outline: none;
@@ -148,6 +148,21 @@ button:disabled { cursor: default; opacity: .62; }
   background: transparent;
   font: 400 24px/1 system-ui, sans-serif;
 }
+
+.search-button {
+  position: absolute; top: 4px; right: 5px; display: grid; place-items: center;
+  width: 42px; height: 44px; padding: 0; border: 0; border-radius: 12px;
+  color: var(--text-primary); background: transparent;
+}
+.search-button svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.search-button.working { opacity: .5; }
+.settings-input, .settings-select {
+  width: 100%; min-height: 48px; padding: 0 12px; border: 1px solid var(--glass-border);
+  border-radius: var(--radius-input); color: var(--text-primary); background: var(--glass-input);
+  outline: none; font: inherit;
+}
+.settings-select { direction: rtl; }
+
 .primary, .secondary {
   display: flex;
   align-items: center;
