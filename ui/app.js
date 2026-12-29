@@ -62,7 +62,24 @@
       } else if (state === 'paused') {
         if (jobId) { post('/api/jobs/resume', {id: jobId}).then(refreshAll); }
       } else if (state !== 'done') {
-        post('/api/download', {id: id}).then(refreshAll);
+        post('/api/download', {id: id}).then(function (result) {
+          if (result.accepted) {
+            window.clearTimeout(inputTimer);
+            $('url').value = '';
+            $('video').textContent = '';
+            $('audio').textContent = '';
+            $('formats-area').classList.add('hidden');
+            $('title-strip').classList.add('hidden');
+            updateUrl('').then(function () {
+              showScreen('downloads', true);
+              setText($('downloads-feedback'), 'بدأ التنزيل واتضاف لقائمة التنزيلات.');
+              refreshDownloads();
+            });
+          } else {
+            setStatus(result.error || 'مقدرتش أبدأ التنزيل.', true);
+          }
+          refreshAll();
+        });
       }
     });
     var cancel = element('button', 'cancel-go', item);
@@ -217,11 +234,12 @@
             });
           });
         }
-        var open = element('button', '', actions); open.textContent = 'فتح'; open.disabled = !!record.missing;
+        var hasUri = !!record.uri || !!record.path;
+        var open = element('button', '', actions); open.textContent = 'فتح'; open.disabled = !!record.missing || !hasUri;
         action(open, '/api/downloads/open', 'تم فتح الملف.');
-        var share = element('button', '', actions); share.textContent = 'مشاركة';
+        var share = element('button', '', actions); share.textContent = 'مشاركة'; share.disabled = !!record.missing || !hasUri;
         action(share, '/api/downloads/share', 'قائمة المشاركة مفتوحة.');
-        var remove = element('button', 'delete', actions); remove.textContent = 'حذف';
+        var remove = element('button', 'delete', actions); remove.textContent = 'حذف'; remove.disabled = !!record.missing || !hasUri;
         action(remove, '/api/downloads/delete', 'تم حذف الملف.');
       });
     }).catch(function () { setText($('count-downloads'), '—'); });
@@ -240,9 +258,9 @@
     });
   }
   function updateUrl(value) {
-    post('/api/url', {url: value}).then(function (result) {
+    return post('/api/url', {url: value}).then(function (result) {
       if (result.accepted === false && result.error) { setStatus(result.error, true); }
-      refreshAll();
+      return refreshAll();
     });
   }
 
@@ -259,7 +277,7 @@
     });
     if (push) { history.pushState({screen:name}, '', '#' + name); }
     if (name === 'downloads') { refreshDownloads(); }
-    if (name === 'settings') { refreshOverlayStatus(); }
+    if (name === 'settings') { refreshSettings(); }
   }
   Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {
     button.addEventListener('click', function () { showScreen(button.getAttribute('data-screen'), true); });
@@ -296,18 +314,15 @@
     });
   });
 
-  function refreshOverlayStatus() {
-    fetch('/api/overlay/status', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
-      setText($('overlay-status'), data.granted ? 'الصلاحية مفعّلة والفقاعة جاهزة.' : 'الصلاحية غير مفعّلة.');
-    }).catch(function () { setText($('overlay-status'), 'تعذر قراءة حالة الصلاحية.'); });
+  function refreshSettings() {
+    fetch('/api/settings', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
+      $('max-workers').value = String(data.max_workers || 2);
+      $('download-folder').value = data.download_folder || 'Nazel';
+    }).catch(function () { setText($('settings-feedback'), 'تعذر قراءة الإعدادات.'); });
   }
-  document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && currentScreen === 'settings') { refreshOverlayStatus(); }
-  });
-  $('overlay-enable').addEventListener('click', function () {
-    post('/api/overlay/request', {}).then(function (data) {
-      setText($('settings-feedback'), data.granted ? 'الفقاعة العائمة مفعّلة.' : 'فعّل السماح بالظهور فوق التطبيقات ثم ارجع لنازل.');
-      window.setTimeout(refreshOverlayStatus, 1200);
+  $('settings-save').addEventListener('click', function () {
+    post('/api/settings', {max_workers:Number($('max-workers').value), download_folder:$('download-folder').value}).then(function (data) {
+      setText($('settings-feedback'), data.saved ? 'تم حفظ الإعدادات.' : (data.error || 'مقدرتش أحفظ الإعدادات.'));
     });
   });
 
