@@ -49,7 +49,7 @@ contains its URL, selected format IDs, kind, persistent folder, state, bytes,
 percent, error, published URI, the title captured at job creation and timestamps. `JobStore` atomically replaces the
 JSON file on transitions and progress changes. A `running` job found after a
 process restart is reconciled to `paused`; its `jobs/<id>/` folder is preserved.
-The queue is FIFO and `MAX_WORKERS = 2`; each row keeps its own percent while the
+The queue is FIFO and the stored `max_workers` setting is clamped to one through four (default two); each row keeps its own percent while the
 page's progress value aggregates active jobs. A single merge lock serializes
 muxing. The shared partial wake lock is reference-counted across active jobs.
 
@@ -102,23 +102,21 @@ notification updates do not fail a transfer.
 `ACTION_SEND` and a read grant. `ACTION_SEND` text/plain is registered as an
 incoming share target; the activity extracts a URL from the shared text and
 hands it to the service through `pending-share.txt`, where the normal scan is
-started. This is an in-app scan handoff. The Settings screen can request
-`SYSTEM_ALERT_WINDOW`; the foreground service then owns a small Java
-`TYPE_APPLICATION_OVERLAY` bubble. Tapping the bubble opens Nazel. This is a
-quick-launch bubble, not a floating format-picker WebView panel, and incoming
-shares still use the ordinary scan state rather than a dedicated share session.
-`POST /api/url` synchronises the URL field: an empty value clears the current
-results, while a valid HTTP(S) URL starts a scan. A scan generation prevents a
-stale in-flight scan from restoring rows after the field was cleared or changed.
-`GET /api/overlay/status` reports the permission and `POST /api/overlay/request`
-opens Android's overlay settings. These routes are authenticated.
+started. This is an in-app scan handoff. The old `SYSTEM_ALERT_WINDOW` bubble and its
+permission controls have been removed. The desired translucent share-target
+quality picker is still outstanding; incoming shares currently enter the
+ordinary scan state rather than a dedicated share session. `POST /api/url`
+synchronises the URL field: an empty value clears the current results, while a
+valid HTTP(S) URL starts a scan. A scan generation prevents a stale in-flight
+scan from restoring rows after the field was cleared or changed.
 
 The UI has three in-page screens (Download, Downloads and Settings), switched
-with `history.pushState` and without reloading. Cookies and overlay permission
-controls live only in Settings. Format cards remain hidden until a scan returns
-rows. URL edits debounce to `POST /api/url`; clearing is immediate. Job actions
-are keyed by the current URL plus format ID, and download actions report errors
-beside the relevant row.
+with `history.pushState` and without reloading. Settings now stores a worker
+limit from one to four and a safe folder path below `Download/`; MediaStore's
+`RELATIVE_PATH` is set per published file. Format cards remain hidden until a
+scan returns rows. URL edits debounce to `POST /api/url`; clearing is immediate.
+Job actions are keyed by the current URL plus format ID, and download actions
+report errors beside the relevant row.
 
 The Android presplash and app icon use the dark Nazel mark in `assets/`;
 `show_splash()` paints the matching mark while the service port is being found.
