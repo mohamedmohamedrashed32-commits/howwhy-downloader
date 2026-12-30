@@ -152,6 +152,7 @@
         history.replaceState({screen:'download'}, '', '#download');
       }
     }
+    if (next.pending_screen) { showScreen(next.pending_screen, false); }
     setStatus(next.status, next.status_bad);
     var progress = Math.max(0, Math.min(100, Number(next.progress) || 0));
     $('bar').style.width = progress + '%';

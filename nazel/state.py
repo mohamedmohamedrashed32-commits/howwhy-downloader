@@ -23,6 +23,7 @@ class State:
         self.rows = []
         self.cookie_count = 0
         self.cookie_status = ""
+        self.pending_screen = ""
 
     def _bump(self):
         self.version += 1
@@ -83,6 +84,7 @@ class State:
                 "status_bad": self.status_bad, "progress": self.progress,
                 "url": self.url, "title": self.title,
                 "cookie_count": self.cookie_count, "cookie_status": self.cookie_status,
+                "pending_screen": self.pending_screen,
                 "video": video, "audio": audio,
             }
 

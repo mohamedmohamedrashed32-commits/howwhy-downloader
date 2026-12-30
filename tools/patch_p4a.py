@@ -214,15 +214,23 @@ def main(argv):
         raise SystemExit("manifest does not point at the network security config")
     print("patched manifest: loopback-only cleartext through the security config")
 
-    # Share target and notification-action receiver are additive manifest entries.
-    if "android.intent.action.SEND" not in text:
-        activity_match = re.search(r"<activity\b[^>]*>.*?</activity>", text, re.DOTALL)
-        if not activity_match:
-            raise SystemExit("patch anchor missing: main activity for ACTION_SEND")
-        block = activity_match.group(0)
-        share_filter = "\n            <intent-filter>\n                <action android:name=\"android.intent.action.SEND\" />\n                <category android:name=\"android.intent.category.DEFAULT\" />\n                <data android:mimeType=\"text/plain\" />\n            </intent-filter>\n        "
-        block = block.replace("</activity>", share_filter + "</activity>")
-        text = text[:activity_match.start()] + block + text[activity_match.end():]
+    # The share target is its own translucent activity: a link shared from any
+    # app opens a bottom sheet over that app, never the main activity.
+    if "com.nazel.downloader.ShareActivity" not in text:
+        share_activity = (
+            "\n        <activity android:name=\"com.nazel.downloader.ShareActivity\""
+            " android:theme=\"@style/NazelShareTheme\" android:exported=\"true\""
+            " android:launchMode=\"singleTop\" android:excludeFromRecents=\"true\""
+            " android:noHistory=\"true\" android:taskAffinity=\"\">"
+            "\n            <intent-filter>"
+            "\n                <action android:name=\"android.intent.action.SEND\" />"
+            "\n                <category android:name=\"android.intent.category.DEFAULT\" />"
+            "\n                <data android:mimeType=\"text/plain\" />"
+            "\n            </intent-filter>"
+            "\n        </activity>\n        ")
+        if "</application>" not in text:
+            raise SystemExit("patch anchor missing: application tag for ShareActivity")
+        text = text.replace("</application>", share_activity + "</application>", 1)
     if "com.nazel.downloader.CancelDownloadReceiver" not in text:
         receiver = "\n        <receiver android:name=\"com.nazel.downloader.CancelDownloadReceiver\" android:exported=\"false\">\n            <intent-filter><action android:name=\"com.nazel.downloader.CANCEL_DOWNLOADS\" /></intent-filter>\n        </receiver>\n        "
         if "</application>" not in text:
@@ -241,15 +249,30 @@ def main(argv):
     text = text[:activity_tag.start()] + themed + text[activity_tag.end():]
     resource_dir = root / "pythonforandroid/bootstraps/webview/build/src/main/res/values"
     resource_dir.mkdir(parents=True, exist_ok=True)
-    (resource_dir / "nazel_theme.xml").write_text(        '<?xml version="1.0" encoding="utf-8"?>\n'
+    (resource_dir / "nazel_theme.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
         '<resources><style name="NazelTheme" parent="@android:style/Theme.Material.Light.NoActionBar">'
         '<item name="android:windowBackground">#09090B</item>'
         '<item name="android:statusBarColor">#09090B</item>'
         '<item name="android:navigationBarColor">#09090B</item>'
         '<item name="android:windowLightStatusBar">false</item>'
+        '</style>'
+        '<style name="NazelShareTheme" parent="@android:style/Theme.Material.NoActionBar">'
+        '<item name="android:windowIsTranslucent">true</item>'
+        '<item name="android:windowBackground">@android:color/transparent</item>'
+        '<item name="android:windowIsFloating">true</item>'
+        '<item name="android:backgroundDimEnabled">true</item>'
+        '<item name="android:windowNoTitle">true</item>'
+        '<item name="android:windowCloseOnTouchOutside">true</item>'
+        '<item name="android:colorBackgroundCacheHint">@null</item>'
+        '<item name="android:windowContentOverlay">@null</item>'
+        '<item name="android:statusBarColor">@android:color/transparent</item>'
+        '<item name="android:navigationBarColor">@android:color/transparent</item>'
+        '<item name="android:windowLightStatusBar">false</item>'
         '</style></resources>')
     manifest.write_text(text)
-    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver", "@style/NazelTheme"):
+    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver", "@style/NazelTheme",
+                   "com.nazel.downloader.ShareActivity", "@style/NazelShareTheme"):
         if marker not in text:
             raise SystemExit("manifest patch missing marker: " + marker)
     print("patched manifest: share target and notification cancel receiver")

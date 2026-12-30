@@ -55,8 +55,16 @@ class PythonActivity {
             self.assertIn("history.back()", activity)
             self.assertIn("fetch('/api/state'", activity)
             self.assertIn("@style/NazelTheme", manifest)
+            self.assertIn("com.nazel.downloader.ShareActivity", manifest)
+            self.assertIn("@style/NazelShareTheme", manifest)
+            # the share sheet is its own activity, so the main one must not
+            # advertise the SEND filter any more
+            main_activity = manifest.split("<activity")[1].split("</activity>")[0]
+            self.assertNotIn("android.intent.action.SEND", main_activity)
             theme = root / "pythonforandroid/bootstraps/webview/build/src/main/res/values/nazel_theme.xml"
             self.assertIn('<item name="android:windowBackground">#09090B</item>', theme.read_text())
+            self.assertIn('NazelShareTheme', theme.read_text())
+            self.assertIn('<item name="android:windowIsTranslucent">true</item>', theme.read_text())
 
 
 if __name__ == "__main__":

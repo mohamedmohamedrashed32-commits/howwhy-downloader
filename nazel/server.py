@@ -26,6 +26,8 @@ ASSETS = {
     "/static/Cairo-Bold.ttf": ("fonts/Cairo-Bold.ttf", FONT),
     "/static/NotoKufiArabic-Regular.ttf": ("fonts/NotoKufiArabic-Regular.ttf", FONT),
     "/static/NotoKufiArabic-Bold.ttf": ("fonts/NotoKufiArabic-Bold.ttf", FONT),
+    "/share.html": ("share.html", "text/html; charset=utf-8"),
+    "/share.js": ("share.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -74,6 +76,15 @@ class Handler(BaseHTTPRequestHandler):
                    for p in parts if p.strip().startswith(prefix))
 
     def _consume_pending_share(self):
+        pending_screen = config.files_dir() / "pending-screen.txt"
+        try:
+            screen = pending_screen.read_text(encoding="utf-8").strip()
+            if screen:
+                pending_screen.write_text("", encoding="utf-8")
+                if screen in ("download", "downloads", "settings"):
+                    self.server.engine.state.update(pending_screen=screen)
+        except OSError:
+            pass
         # Preserve the handoff while another scan/download owns the legacy
         # single scan slot. It will be consumed on the next long-poll turn.
         if self.server.engine.scan_running:
@@ -96,6 +107,19 @@ class Handler(BaseHTTPRequestHandler):
             cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (
                 config.COOKIE, self.server.token)
             return self._send(302, b"", headers=(("Set-Cookie", cookie), ("Location", "/")))
+        if url.path == "/share":
+            # Same one-time token handshake as /boot, then the sheet page itself.
+            if not (self._host_ok() and self._same(query.get("t", [""])[0])):
+                return self._refuse()
+            cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (
+                config.COOKIE, self.server.token)
+            try:
+                page = (config.UI_DIR / "share.html").read_bytes()
+            except OSError as error:
+                log("share page missing: %r" % (error,))
+                return self._send(500, "asset missing")
+            return self._send(200, page, "text/html; charset=utf-8",
+                              headers=(("Set-Cookie", cookie),))
         if not self._authorised():
             return self._refuse()
         state = self.server.engine.state
@@ -105,6 +129,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.first_state_seen = True
                 log("milestone first-api-state %.3f" % time.monotonic())
             return self._json(state.snapshot())
+        if url.path == "/api/share":
+            session = self.server.engine.share_get(query.get("id", [""])[0])
+            if session is None:
+                return self._json({"error": "انتهت الجلسة"})
+            return self._json(session)
         if url.path == "/api/jobs":
             return self._json({"jobs": state_engine_jobs(self.server.engine)})
         if url.path == "/api/settings":
@@ -160,6 +189,13 @@ class Handler(BaseHTTPRequestHandler):
             if not value.strip():
                 return self._json({"accepted": engine.set_url("")})
             return self._json({"accepted": engine.set_url(value)})
+        if path == "/api/share/start":
+            session = engine.share_start(str(payload.get("url", "")))
+            return self._json({"id": session["id"], "status": session["status"],
+                               "error": session["error"]})
+        if path == "/api/share/pick":
+            return self._json(engine.share_pick(str(payload.get("id", "")),
+                                                str(payload.get("row", ""))))
         if path == "/api/scan":
             return self._json({"accepted": engine.scan(str(payload.get("url", "")))})
         if path == "/api/settings":

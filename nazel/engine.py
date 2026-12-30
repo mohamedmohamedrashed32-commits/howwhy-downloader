@@ -4,6 +4,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -80,6 +81,9 @@ class Engine:
         self._controls = {}
         self._scan_running = False
         self._scan_epoch = 0
+        self._extract_lock = threading.Lock()
+        self._share_lock = threading.Lock()
+        self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
         self._reconcile_rows()
 
@@ -162,16 +166,21 @@ class Engine:
         self._start(self._scan, url, epoch)
         return True
 
+    def _extract(self, url):
+        """One yt-dlp extraction: the site's info dict and the page's two lists."""
+        import yt_dlp
+        with yt_dlp.YoutubeDL(self.options(url, skip_download=True)) as ydl:
+            info = ydl.extract_info(url, download=False)
+        entries = info.get("entries")
+        if entries is not None:
+            info = next((e for e in entries if e), {})
+        found = info.get("formats") or ([info] if info.get("url") else [])
+        return info, formats.build_rows(found, muxer.available())
+
     def _scan(self, url, epoch):
         try:
-            import yt_dlp
-            with yt_dlp.YoutubeDL(self.options(url, skip_download=True)) as ydl:
-                info = ydl.extract_info(url, download=False)
-            entries = info.get("entries")
-            if entries is not None:
-                info = next((e for e in entries if e), {})
-            found = info.get("formats") or ([info] if info.get("url") else [])
-            rows = formats.build_rows(found, muxer.available())
+            with self._extract_lock:
+                info, rows = self._extract(url)
             title = str(info.get("title") or "")[:60]
         except Exception as error:
             log("scan failed: %r" % (error,))
@@ -208,18 +217,8 @@ class Engine:
             if self._scan_running:
                 self.state.say("استنى الفحص يخلص", bad=True)
                 return False
-            # A failed retry is a new attempt; discard only that failed attempt's
-            # private partial folder, never any already-published media.
-            for previous in self.job_store.list():
-                if (previous["url"] == self.state.url and
-                        previous["format_id"] == str(row_id) and previous["state"] == "failed"):
-                    shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
-            folder = config.files_dir() / "jobs" / "pending"
-            job = self.job_store.create(self.state.url, row, folder, self.state.title)
-            folder = config.files_dir() / "jobs" / job["id"]
-            job = self.job_store.update(job["id"], folder=str(folder))
-            self._controls[job["id"]] = {"pause": False, "cancel": False}
-            self._queue.append(job["id"])
+            self._clear_failed(self.state.url, row["id"])
+            job = self._enqueue(row, self.state.url, self.state.title)
             self.state.set_row(row["id"], state="queued", percent=0, job_id=job["id"])
             self.state.update(busy=True, progress=self._aggregate_locked(),
                               status="في قائمة التحميل...")
@@ -227,6 +226,114 @@ class Engine:
             self._dispatch_locked()
         self.sync_notifications()
         return True
+
+    def _clear_failed(self, url, format_id):
+        """A failed retry is a new attempt; discard only that attempt's partials."""
+        for previous in self.job_store.list():
+            if (previous["url"] == url and
+                    previous["format_id"] == str(format_id) and previous["state"] == "failed"):
+                shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
+
+    def _enqueue(self, row, url, title):
+        """Create a durable job for one row and put it on the queue. Caller locks."""
+        folder = config.files_dir() / "jobs" / "pending"
+        job = self.job_store.create(url, row, folder, title)
+        folder = config.files_dir() / "jobs" / job["id"]
+        job = self.job_store.update(job["id"], folder=str(folder))
+        self._controls[job["id"]] = {"pause": False, "cancel": False}
+        self._queue.append(job["id"])
+        return job
+
+    # ----- share sessions: one extraction per incoming share, never the page's
+    def share_start(self, text):
+        url = extract_url(str(text or ""))
+        session = {
+            "id": uuid.uuid4().hex, "url": url,
+            "status": "scanning" if url else "failed",
+            "title": "", "thumbnail": "", "duration": 0,
+            "video": [], "audio": [],
+            "error": "" if url else "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني.",
+            "job_id": "", "existing": None, "created_at": time.time(),
+        }
+        with self._share_lock:
+            self._prune_shares()
+            self._shares[session["id"]] = session
+        if url:
+            self._start(self._share_extract, session["id"], url)
+        return dict(session)
+
+    def share_get(self, session_id):
+        with self._share_lock:
+            session = self._shares.get(str(session_id))
+            return dict(session) if session else None
+
+    def share_pick(self, session_id, row_id):
+        with self._share_lock:
+            session = self._shares.get(str(session_id))
+            if session is None:
+                return {"accepted": False, "error": "انتهت الجلسة. جرّب المشاركة تاني."}
+            if session["status"] != "ready":
+                return {"accepted": False, "error": "الفحص لسه ما خلصش."}
+            row = next((r for r in session["video"] + session["audio"]
+                        if r["id"] == str(row_id)), None)
+            if row is None:
+                return {"accepted": False, "error": "الجودة دي مش متاحة."}
+            url, title = session["url"], session["title"]
+        existing = self._existing_download(url, row["id"])
+        if existing:
+            return {"accepted": False, "existing": existing,
+                    "error": "الملف ده موجود عندك بالفعل."}
+        with self._lock:
+            self._clear_failed(url, row["id"])
+            job = self._enqueue(row, url, title)
+            self._dispatch_locked()
+        self.sync_notifications()
+        with self._share_lock:
+            session = self._shares.get(str(session_id))
+            if session is not None:
+                session["status"] = "started"
+                session["job_id"] = job["id"]
+        return {"accepted": True, "job_id": job["id"]}
+
+    def _existing_download(self, url, format_id):
+        for job in self.job_store.list():
+            if (job.get("url") == url and job.get("format_id") == str(format_id)
+                    and job.get("state") == "done"):
+                return {"job_id": job["id"], "uri": job.get("published_uri", "")}
+        return None
+
+    def _share_extract(self, session_id, url):
+        try:
+            with self._extract_lock:
+                info, rows = self._extract(url)
+        except Exception as error:
+            log("share scan failed: %r" % (error,))
+            with self._share_lock:
+                session = self._shares.get(session_id)
+                if session is not None:
+                    session.update(status="failed",
+                                   error=sites.failure_hint(url, error) or _short(error))
+            return
+        with self._share_lock:
+            session = self._shares.get(session_id)
+            if session is None:
+                return
+            session.update(
+                title=str(info.get("title") or "")[:120],
+                thumbnail=str(info.get("thumbnail") or ""),
+                duration=int(info.get("duration") or 0),
+                video=[r for r in rows if r["kind"] != "audio"],
+                audio=[r for r in rows if r["kind"] == "audio"],
+            )
+            if rows:
+                session["status"] = "ready"
+            else:
+                session.update(status="failed", error="مفيش جودات اتلاقت للرابط ده.")
+
+    def _prune_shares(self, ttl=600):
+        now = time.time()
+        for key in [k for k, v in self._shares.items() if now - v["created_at"] > ttl]:
+            self._shares.pop(key, None)
 
     def _dispatch_locked(self):
         while self._queue and len(self._active) < settings.get()["max_workers"]:

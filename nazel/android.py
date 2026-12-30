@@ -434,6 +434,20 @@ def get_shared_text():
 
 
 
+def get_launch_screen():
+    """The screen the share sheet asked the app to open, if any."""
+    if _activity_class is None or _activity_class.mActivity is None:
+        return ""
+    try:
+        intent = _activity_class.mActivity.getIntent()
+        if intent is None:
+            return ""
+        return str(intent.getStringExtra("nazel_screen") or "")
+    except Exception as error:
+        log("could not read the launch screen: %r" % (error,))
+        return ""
+
+
 def is_activity_not_found(error):
     """Recognise Android's missing-handler exception without leaking Java text."""
     text = str(error).lower()

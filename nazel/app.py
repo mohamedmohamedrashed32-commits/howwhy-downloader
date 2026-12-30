@@ -91,6 +91,9 @@ def run_activity():
         shared_text = android.get_shared_text()
         if shared_text:
             files.write_private("pending-share.txt", shared_text)
+        launch_screen = android.get_launch_screen()
+        if launch_screen:
+            files.write_private("pending-screen.txt", launch_screen)
         if android.start_service():
             port = wait_for_service()
         if not port:
