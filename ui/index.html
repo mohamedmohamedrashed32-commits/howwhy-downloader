@@ -12,7 +12,7 @@
   <header class="header">
     <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg></div>
     <div class="brand-copy"><h1>Nazel</h1><p>نزّل الفيديو بصوته، أو الصوت لوحده</p></div>
-    <span class="version-chip">2.4.0</span>
+    <span class="version-chip">2.5.0</span>
   </header>
 
   <div id="offline" class="offline hidden"><span class="dot"></span><span>مفيش اتصال بالسيرفر، بيحاول تاني</span></div>
@@ -39,6 +39,10 @@
   </section>
 
   <section id="screen-downloads" class="screen" aria-label="التنزيلات">
+    <section class="glass format-card" id="jobs-card">
+      <div class="list-head"><div class="format-icon">↓</div><div class="format-title"><h2>التحميلات الجارية</h2><span>شغالة وموقوفة</span></div><span class="count" id="count-jobs">0</span></div>
+      <div class="items" id="jobs-list"><div class="empty">مفيش تحميل شغال.</div></div>
+    </section>
     <section class="glass format-card downloads-card">
       <div class="list-head"><div class="format-icon">↓</div><div class="format-title"><h2>التنزيلات</h2><span>الملفات المحفوظة على الجهاز</span></div><span class="count" id="count-downloads">0</span></div>
       <div id="downloads-feedback" class="feedback" aria-live="polite"></div>
@@ -64,7 +68,7 @@
       <button id="settings-save" class="primary small">حفظ الإعدادات</button>
       <p class="hint">هيتحفظ الفيديو والصوت داخل مجلدين فرعيين Video وAudio.</p>
     </section>
-    <section class="glass settings-card about-card"><div><h2>Nazel</h2><p>الإصدار 2.4.0</p></div><span class="about-mark">N</span></section>
+    <section class="glass settings-card about-card"><div><h2>Nazel</h2><p>الإصدار 2.5.0</p></div><span class="about-mark">N</span></section>
     <div id="settings-feedback" class="feedback" aria-live="polite"></div>
   </section>
 </main>

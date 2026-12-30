@@ -20,8 +20,13 @@ class BuildRows(unittest.TestCase):
         self.assertEqual(ids(rows, "audio"), ["140"])
         top = rows[0]
         self.assertEqual((top["kind"], top["audio_id"], top["size"]), ("merge", "140", 54_000_000))
-        self.assertIn("دمج", top["label"])
+        self.assertNotIn("دمج", top["label"])
         self.assertTrue(all(r["state"] == "idle" and r["percent"] == 0 for r in rows))
+
+    def test_no_row_label_mentions_merging(self):
+        rows = build_rows(YT_FORMATS, True)
+        self.assertTrue(rows)
+        self.assertFalse([r["label"] for r in rows if "دمج" in r["label"]])
 
     def test_no_aac_means_no_split_video_and_opus_audio(self):
         rows = build_rows([f for f in YT_FORMATS if f["format_id"] != "140"], True)

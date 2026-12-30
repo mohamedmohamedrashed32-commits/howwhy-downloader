@@ -87,6 +87,28 @@ class AndroidTest(TempHomeTest):
         intent = fake.get("android.content.Intent")
         self.assertEqual(intent.call_args[0][0], "com.nazel.downloader.CANCEL_DOWNLOADS")
 
+    def test_each_job_gets_its_own_notification_with_its_own_actions(self):
+        fake = self.java(in_service=True)
+        service = fake.get("org.kivy.android.PythonService").mService
+        service.getPackageName.return_value = "com.nazel.downloader"
+        manager = service.getSystemService.return_value
+        android._posted_ids.clear()
+        android._foreground_id[0] = android.NOTIFICATION_ID
+        jobs = [{"id": "a" * 32, "title": "one", "state": "running",
+                 "percent": 40, "speed": 1024, "bytes": 2048},
+                {"id": "b" * 32, "title": "two", "state": "paused",
+                 "percent": 10, "speed": 0, "bytes": 512}]
+        android.sync_job_notifications(jobs, {"id": "c" * 32, "title": "three", "state": "done"})
+        ids = [call[0][0] for call in manager.notify.call_args_list]
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(len(set(ids)), 3, "two jobs must not share a notification id")
+        service.startForeground.assert_called()
+        builder = fake.get("android.app.Notification$Builder").return_value
+        labels = [call[0][1] for call in builder.addAction.call_args_list]
+        self.assertIn("إيقاف", labels)
+        self.assertIn("استكمال", labels)
+        self.assertIn("إلغاء", labels)
+
     def test_finished_file_share_uses_content_uri_and_read_grant(self):
         fake = self.java(in_service=True)
         android.share_content_uri("content://media/external/downloads/9", "video/mp4")
@@ -160,8 +182,8 @@ class PackagingTest(TempHomeTest):
         spec = (ROOT / "buildozer.spec").read_text()
         self.assertIn("package.name = downloader", spec)
         self.assertIn("package.domain = com.nazel", spec)
-        self.assertIn("version = 2.4.0", spec)
-        self.assertIn("android.numeric_version = 2004000", spec)
+        self.assertIn("version = 2.5.0", spec)
+        self.assertIn("android.numeric_version = 2005000", spec)
         self.assertIn("orientation = all", spec)
         self.assertIn("presplash.filename", spec)
         self.assertIn("icon.filename", spec)

@@ -21,6 +21,7 @@ def serve():
     state.restore()
     cookies.refresh(state)
     worker_engine = engine.Engine(state)
+    worker_engine.sync_notifications()
     running = server.start(worker_engine, files.load_token())
     running.engine = worker_engine
     log("milestone service-serving %.3f" % time.monotonic())
@@ -62,6 +63,15 @@ def run_service():
                     command_file.write_text("", encoding="utf-8")
                     if command == "cancel-all":
                         running.engine.cancel_all()
+                    else:
+                        verb, _, job_id = command.partition(":")
+                        if job_id:
+                            if verb == "pause":
+                                running.engine.pause(job_id)
+                            elif verb == "resume":
+                                running.engine.resume(job_id)
+                            elif verb == "cancel":
+                                running.engine.cancel(job_id)
             except OSError:
                 pass
             time.sleep(0.25)

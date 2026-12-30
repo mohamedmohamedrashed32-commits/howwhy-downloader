@@ -225,6 +225,7 @@ class Engine:
                               status="في قائمة التحميل...")
             self.state.save()
             self._dispatch_locked()
+        self.sync_notifications()
         return True
 
     def _dispatch_locked(self):
@@ -248,6 +249,17 @@ class Engine:
         jobs_now = [j for j in jobs_now if j]
         return (sum(int(j["percent"] or 0) for j in jobs_now) / len(jobs_now)
                 if jobs_now else 0.0)
+
+    def sync_notifications(self, finished=None):
+        """Rebuild one notification per queued, running or paused job."""
+        if not config.IS_ANDROID:
+            return
+        try:
+            pending = [job for job in self.job_store.list()
+                       if job.get("state") in ("queued", "running", "paused")]
+            android.sync_job_notifications(pending, finished)
+        except Exception as error:
+            log("notification sync failed: %r" % (error,))
 
     def _find_row_for_job(self, job):
         if job.get("url") != self.state.url:
@@ -310,30 +322,23 @@ class Engine:
                 self.state.update(progress=self._aggregate_locked(),
                                   busy=bool(self._scan_running or self._active or self._queue))
                 self.state.save()
-                remaining = bool(self._active or self._queue)
-                aggregate = self._aggregate_locked()
             if config.IS_ANDROID:
-                if remaining:
-                    android.update_notification("بيتحمل... %d%%" % int(aggregate), aggregate)
-                else:
-                    final_job = self.job_store.get(job_id) or {}
-                    final_text = {"done": "تم التحميل", "failed": "فشل التحميل",
-                                  "cancelled": "تم الإلغاء", "paused": "متوقف مؤقتًا"}.get(
-                                      final_job.get("state"), "جاهز للتحميل")
-                    android.update_notification(final_text, 100 if final_job.get("state") == "done" else None,
-                                                finished=True)
+                self.sync_notifications(finished=self.job_store.get(job_id))
             android.detach_thread()
 
     def pause(self, job_id):
+        result = self._pause_locked(job_id)
+        self.sync_notifications()
+        return result
+
+    def _pause_locked(self, job_id):
         with self._lock:
             job = self.job_store.get(job_id)
             if not job or job["state"] not in ("queued", "running"):
                 return False
-            if job.get("phase") == "merging":
-                return False
             if job["state"] == "queued":
                 self._queue = [x for x in self._queue if x != job_id]
-                self.job_store.update(job_id, state="paused")
+                self.job_store.update(job_id, state="paused", speed=0)
                 self.state.set_row(job["format_id"], state="paused")
                 return True
             control = self._controls.get(job_id)
@@ -343,6 +348,11 @@ class Engine:
             return True
 
     def resume(self, job_id):
+        result = self._resume_locked(job_id)
+        self.sync_notifications()
+        return result
+
+    def _resume_locked(self, job_id):
         with self._lock:
             job = self.job_store.get(job_id)
             if not job or job["state"] != "paused":
@@ -357,6 +367,11 @@ class Engine:
             return True
 
     def cancel(self, job_id):
+        result = self._cancel_locked(job_id)
+        self.sync_notifications()
+        return result
+
+    def _cancel_locked(self, job_id):
         with self._lock:
             job = self.job_store.get(job_id)
             if not job or job["state"] in ("done", "cancelled"):
@@ -398,9 +413,7 @@ class Engine:
                     control["cancel"] = True
             if had_work:
                 self.state.say("بيتم إلغاء التنزيلات...", bad=False)
-            no_active = not self._active
-        if no_active and had_work and config.IS_ANDROID:
-            android.update_notification("تم الإلغاء", finished=True)
+        self.sync_notifications()
 
     def list_jobs(self):
         return self.job_store.list()
@@ -426,12 +439,10 @@ class Engine:
                            job_id, 75, 90, control)
         self._check_control(control or {})
         if job_id:
-            self.job_store.update(job_id, phase="merging")
-        self.state.say("بيدمج الفيديو والصوت...")
+            self.job_store.update(job_id, phase="finalizing")
+        self.state.say("بيكمّل الملف...")
         if config.IS_ANDROID:
-            with self._lock:
-                aggregate = self._aggregate_locked()
-            android.update_notification("بيدمج الفيديو والصوت...", aggregate)
+            self.sync_notifications()
         output = root / (video.stem.removesuffix(" (فيديو)") + ".mp4")
         with self._merge_lock:
             self._check_control(control or {})
@@ -447,6 +458,7 @@ class Engine:
         folder.mkdir(parents=True, exist_ok=True)
         best = [low]
         last_notification = [0.0]
+        sample = {"time": 0.0, "bytes": 0, "speed": 0.0}
 
         def progress(data):
             self._check_control(control or {})
@@ -460,9 +472,18 @@ class Engine:
                 fraction = (data.get("fragment_index") or 0) / data["fragment_count"]
             if fraction is not None:
                 best[0] = max(best[0], low + min(1.0, fraction) * (high - low))
+                downloaded = int(data.get("downloaded_bytes") or 0)
+                now = time.monotonic()
+                if not sample["time"]:
+                    sample["time"], sample["bytes"] = now, downloaded
+                elif now - sample["time"] >= 0.5:
+                    instant = max(0.0, (downloaded - sample["bytes"]) / (now - sample["time"]))
+                    sample["speed"] = (instant if not sample["speed"]
+                                       else sample["speed"] * 0.6 + instant * 0.4)
+                    sample["time"], sample["bytes"] = now, downloaded
                 if job_id:
                     self.job_store.update(job_id, percent=int(best[0]),
-                                          bytes=int(data.get("downloaded_bytes") or 0))
+                                          bytes=downloaded, speed=int(sample["speed"]))
                     job = self.job_store.get(job_id)
                     self.state.set_row(job["format_id"], percent=int(best[0]))
                     with self._lock:
@@ -470,12 +491,9 @@ class Engine:
                 else:
                     self.state.set_progress(format_id, best[0])
                 if config.IS_ANDROID:
-                    now = time.monotonic()
                     if now - last_notification[0] >= 1.0 or fraction >= 1.0:
                         last_notification[0] = now
-                        with self._lock:
-                            aggregate = self._aggregate_locked()
-                        android.update_notification("بيتحمل... %d%%" % int(aggregate), aggregate)
+                        self.sync_notifications()
 
         def select(context):
             return (f for f in context.get("formats", [])

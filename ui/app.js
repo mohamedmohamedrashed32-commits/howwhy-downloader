@@ -5,6 +5,7 @@
   var serverUrl = '';
   var previousDone = 0;
   var jobsByFormat = Object.create(null);
+  var allJobs = [];
   var inputTimer = 0;
   var currentScreen = 'download';
   var $ = function (id) { return document.getElementById(id); };
@@ -101,9 +102,8 @@
 
   function paintRow(item, row, url) {
     var job = jobFor(url, row.id);
-    var merging = !!(job && job.phase === 'merging');
     var labels = {
-      active: [merging ? 'go' : 'go hot', merging ? 'بيدمج' : Math.round(row.percent) + '%'],
+      active: ['go hot', Math.round(row.percent) + '%'],
       paused: ['go bad', 'استكمال'], done: ['go ok', 'تم'],
       failed: ['go bad', 'تاني'], cancelled: ['go hot', 'تحميل'],
       queued: ['go hot', 'في الانتظار'], idle: ['go hot', 'تحميل']
@@ -119,7 +119,7 @@
     var go = item.querySelector('.go');
     setText(go, look[1]);
     go.className = look[0];
-    go.disabled = row.state === 'done' || merging;
+    go.disabled = row.state === 'done';
     var cancel = item.querySelector('.cancel-go');
     cancel.classList.toggle('hidden', !job || ['done','failed','cancelled','paused'].indexOf(row.state) >= 0);
   }
@@ -173,6 +173,82 @@
     previousDone = doneNow;
   }
 
+  var JOB_STATES = {running: 'شغال', queued: 'في الانتظار', paused: 'متوقف',
+    failed: 'فشل', cancelled: 'ملغي', done: 'تم'};
+  var JOB_ORDER = {running: 0, queued: 1, paused: 2, failed: 3, cancelled: 4};
+
+  function jobNode() {
+    var item = element('div', 'item');
+    var text = element('div', 'text', item);
+    element('div', 'title', text);
+    element('div', 'meta', text);
+    var go = element('button', 'go hot', item);
+    go.type = 'button';
+    go.addEventListener('click', function () {
+      var id = item.getAttribute('data-job');
+      var state = item.getAttribute('data-state');
+      if (!id) { return; }
+      if (state === 'paused') { post('/api/jobs/resume', {id: id}).then(refreshAll); }
+      else if (state === 'running' || state === 'queued') { post('/api/jobs/pause', {id: id}).then(refreshAll); }
+    });
+    var cancel = element('button', 'cancel-go', item);
+    cancel.type = 'button';
+    cancel.textContent = '×';
+    cancel.setAttribute('aria-label', 'إلغاء التحميل');
+    cancel.addEventListener('click', function () {
+      var id = item.getAttribute('data-job');
+      if (!id) { return; }
+      cancel.textContent = '…';
+      post('/api/jobs/cancel', {id: id}).then(function () { cancel.textContent = '×'; refreshAll(); });
+    });
+    return item;
+  }
+
+  function paintJob(item, job) {
+    var percent = Math.max(0, Math.min(100, Math.round(Number(job.percent) || 0)));
+    var live = job.state === 'running' || job.state === 'paused';
+    item.className = 'item ' + job.state;
+    item.setAttribute('data-state', job.state);
+    item.setAttribute('data-job', job.id);
+    setText(item.querySelector('.title'), job.title || 'نازل');
+    var bits = [JOB_STATES[job.state] || job.state];
+    if (live || job.state === 'queued') { bits.push(percent + '%'); }
+    if (job.bytes) { bits.push(formatSize(job.bytes)); }
+    if (live && job.speed) { bits.push(formatSize(job.speed) + '/ث'); }
+    if (job.state === 'failed' && job.error) { bits.push(String(job.error)); }
+    setText(item.querySelector('.meta'), bits.join(' · '));
+    var go = item.querySelector('.go');
+    setText(go, job.state === 'paused' ? 'استكمال' :
+      (job.state === 'running' || job.state === 'queued' ? 'إيقاف' : '—'));
+    go.disabled = !(job.state === 'paused' || job.state === 'running' || job.state === 'queued');
+    item.querySelector('.cancel-go').classList.toggle('hidden', go.disabled);
+    item.style.setProperty('--progress', (live ? percent : 0) + '%');
+  }
+
+  function renderJobs() {
+    var box = $('jobs-list');
+    if (!box) { return; }
+    var rows = allJobs.filter(function (job) { return job.state in JOB_ORDER; });
+    rows.sort(function (a, b) {
+      if (JOB_ORDER[a.state] !== JOB_ORDER[b.state]) { return JOB_ORDER[a.state] - JOB_ORDER[b.state]; }
+      return (b.created_at || 0) - (a.created_at || 0);
+    });
+    var existing = Object.create(null);
+    Array.prototype.slice.call(box.children).forEach(function (child) {
+      var id = child.getAttribute('data-job');
+      if (id === null) { box.removeChild(child); } else { existing[id] = child; }
+    });
+    rows.forEach(function (job, index) {
+      var item = existing[job.id] || jobNode();
+      delete existing[job.id];
+      paintJob(item, job);
+      if (box.children[index] !== item) { box.insertBefore(item, box.children[index] || null); }
+    });
+    Object.keys(existing).forEach(function (id) { box.removeChild(existing[id]); });
+    if (!rows.length) { element('div', 'empty', box).textContent = 'مفيش تحميل شغال.'; }
+    setText($('count-jobs'), rows.length);
+  }
+
   function refreshJobs(url) {
     return fetch('/api/jobs', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
       jobsByFormat = Object.create(null);
@@ -180,12 +256,14 @@
         var key = jobKey(job.url, job.format_id);
         if (!jobsByFormat[key] || jobsByFormat[key].updated_at <= job.updated_at) { jobsByFormat[key] = job; }
       });
+      allJobs = data.jobs || [];
+      renderJobs();
     }).catch(function () {});
   }
 
   function formatSize(bytes) {
     if (!bytes) { return 'حجم غير متاح'; }
-    var units = ['B','KB','MB','GB']; var value = bytes; var index = 0;
+    var units = ['بايت','ك.بايت','م.بايت','ج.بايت']; var value = bytes; var index = 0;
     while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
     return value.toFixed(index ? 1 : 0) + ' ' + units[index];
   }

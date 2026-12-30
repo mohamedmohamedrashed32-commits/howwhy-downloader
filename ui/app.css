@@ -230,6 +230,9 @@ button:disabled { cursor: default; opacity: .62; }
 .item .go.bad { border-color: rgba(255,190,107,.34); color: var(--state-warn); background: rgba(255,190,107,.10); }
 .item .cancel-go { display: none; flex: 0 0 38px; min-width: 38px; min-height: 38px; border: 1px solid var(--glass-border); border-radius: var(--radius-pill); color: var(--text-secondary); background: rgba(255,255,255,.045); font: 700 1.1rem system-ui, sans-serif; }
 .item.active .cancel-go { display: block; }
+.item.running { border-color: rgba(255,255,255,.36); background: rgba(255,255,255,.06); }
+.item.paused { border-color: rgba(255,190,107,.28); }
+.item.running .cancel-go, .item.queued .cancel-go, .item.paused .cancel-go { display: block; }
 
 /* Downloads and settings */
 .downloads-card { min-width: 0; }

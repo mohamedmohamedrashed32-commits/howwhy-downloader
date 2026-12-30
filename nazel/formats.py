@@ -72,7 +72,7 @@ def _classify(fmt, merge_audio):
             return _row(fmt, "video", label, size), True
         if ext != "mp4" or not merge_audio or not (vcodec or "").lower().startswith(H264):
             return None
-        label = "%dp  مع دمج الصوت" % height if height else "فيديو  مع دمج الصوت"
+        label = "%dp  فيديو" % height if height else "فيديو"
         total = size + size_of(merge_audio) if size else 0
         return _row(fmt, "merge", label, total, str(merge_audio["format_id"])), True
 

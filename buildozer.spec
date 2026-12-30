@@ -5,7 +5,7 @@ package.domain = com.nazel
 source.dir = .
 source.include_exts = py,html,css,js,json,txt,ttf,xml,pem,png
 source.exclude_dirs = tests,docs,tools,keystore,.github
-version = 2.4.0
+version = 2.5.0
 presplash.filename = %(source.dir)s/assets/presplash.png
 icon.filename = %(source.dir)s/assets/presplash.png
 orientation = all
@@ -17,7 +17,7 @@ p4a.port = 5391
 services = nazel:service.py:foreground:sticky:foregroundServiceType=dataSync
 android.permissions = INTERNET,ACCESS_NETWORK_STATE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_DATA_SYNC,POST_NOTIFICATIONS,WAKE_LOCK
 android.api = 34
-android.numeric_version = 2004000
+android.numeric_version = 2005000
 android.minapi = 30
 android.archs = arm64-v8a
 android.res_xml = network_security_config.xml

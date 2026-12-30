@@ -87,6 +87,18 @@ class EngineTest(TempHomeTest):
         self.assertEqual(self.ytdlp.picked, ["137", "140"])
         self.assertEqual(self.outputs(), ["Test [tst].mp4"])
 
+    def test_job_records_speed_and_never_says_merge(self):
+        state = self.scanned()
+        with mock.patch.object(muxer, "merge",
+                               side_effect=lambda v, a, out, **kwargs: Path(out).write_bytes(
+                                   b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)):
+            self.engine.download("137")
+            self.wait_idle(self.engine)
+        job = self.engine.job_store.list()[-1]
+        self.assertEqual(job["state"], "done")
+        self.assertIn("speed", job)
+        self.assertNotIn("دمج", state.status)
+
     def test_download_failure_frees_the_app(self):
         state = self.scanned()
         self.ytdlp.error = "network down"

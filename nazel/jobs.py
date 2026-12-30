@@ -9,7 +9,7 @@ from . import files
 STORE_FILE = "jobs.json"
 STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
 FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder",
-          "state", "bytes", "percent", "error", "published_uri",
+          "state", "bytes", "percent", "speed", "error", "published_uri",
           "created_at", "updated_at", "phase")
 
 
@@ -34,6 +34,7 @@ class JobStore:
                     continue
                 job = {k: item.get(k) for k in FIELDS}
                 job["phase"] = job.get("phase") or "queued"
+                job["speed"] = int(job.get("speed") or 0)
                 job["title"] = str(job.get("title") or "نازل")
                 if job["state"] not in STATES:
                     continue
@@ -55,7 +56,7 @@ class JobStore:
             "format_id": str(row.get("id", "")),
             "audio_format_id": str(row.get("audio_id", "")),
             "kind": str(row.get("kind", "video")), "folder": str(folder),
-            "state": "queued", "bytes": 0, "percent": 0,
+            "state": "queued", "bytes": 0, "percent": 0, "speed": 0,
             "error": "", "published_uri": "", "created_at": now,
             "updated_at": now, "phase": "queued",
         }

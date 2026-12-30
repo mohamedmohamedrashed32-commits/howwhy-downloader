@@ -202,6 +202,159 @@ def update_notification(text, percent=None, finished=False):
         log("notification update failed: %r" % (error,))
 
 
+# ----- one notification per download
+JOB_NOTIFICATION_BASE = 1000
+JOB_ACTION = "com.nazel.downloader.JOB_ACTION"
+_posted_ids = set()
+_foreground_id = [NOTIFICATION_ID]
+
+
+def _job_notification_id(job_id):
+    try:
+        return JOB_NOTIFICATION_BASE + (int(str(job_id)[:6], 16) % 100000)
+    except (TypeError, ValueError):
+        return JOB_NOTIFICATION_BASE
+
+
+def _size_text(value):
+    try:
+        size = float(value or 0)
+    except (TypeError, ValueError):
+        return ""
+    if size <= 0:
+        return ""
+    for unit in ("بايت", "ك.بايت", "م.بايت"):
+        if size < 1024:
+            return "%.1f %s" % (size, unit)
+        size /= 1024
+    return "%.1f ج.بايت" % size
+
+
+def _job_action_pending(job_id, command, offset):
+    Intent = _autoclass("android.content.Intent")
+    PendingIntent = _autoclass("android.app.PendingIntent")
+    intent = Intent(JOB_ACTION)
+    intent.setClassName(_service, _service.getPackageName() + ".CancelDownloadReceiver")
+    intent.putExtra("job_id", str(job_id))
+    intent.putExtra("command", str(command))
+    return PendingIntent.getBroadcast(
+        _service, _job_notification_id(job_id) + offset, intent,
+        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+
+
+def _job_notification(job):
+    """One determinate notification for a queued, running or paused job."""
+    Builder = _autoclass("android.app.Notification$Builder")
+    builder = Builder(_service, CHANNEL_ID)
+    state = str(job.get("state") or "queued")
+    percent = max(0, min(100, int(job.get("percent") or 0)))
+    if state == "queued":
+        headline = "في قائمة الانتظار"
+    elif state == "paused":
+        headline = "متوقف مؤقتًا %d%%" % percent
+    else:
+        headline = "بيتحمل... %d%%" % percent
+    parts = [headline]
+    speed = _size_text(job.get("speed"))
+    if speed:
+        parts.append(speed + "/ث")
+    size = _size_text(job.get("bytes"))
+    if size:
+        parts.append(size)
+    builder.setContentTitle(str(job.get("title") or "نازل")[:60])
+    builder.setContentText(" · ".join(parts))
+    builder.setSmallIcon(_service.getApplicationInfo().icon)
+    builder.setOnlyAlertOnce(True)
+    builder.setOngoing(True)
+    if state == "paused":
+        builder.addAction(_service.getApplicationInfo().icon, "استكمال",
+                          _job_action_pending(job["id"], "resume", 1))
+    else:
+        builder.addAction(_service.getApplicationInfo().icon, "إيقاف",
+                          _job_action_pending(job["id"], "pause", 2))
+    builder.addAction(_service.getApplicationInfo().icon, "إلغاء",
+                      _job_action_pending(job["id"], "cancel", 3))
+    builder.setProgress(100, percent, False)
+    _add_launch_intent(builder)
+    return builder
+
+
+def _finished_notification(job):
+    Builder = _autoclass("android.app.Notification$Builder")
+    builder = Builder(_service, CHANNEL_ID)
+    text = {"done": "تم التحميل", "failed": "فشل التحميل",
+            "cancelled": "تم الإلغاء", "paused": "متوقف مؤقتًا"}.get(
+                str(job.get("state")), "جاهز")
+    builder.setContentTitle(str(job.get("title") or "نازل")[:60])
+    builder.setContentText(text)
+    builder.setSmallIcon(_service.getApplicationInfo().icon)
+    builder.setOnlyAlertOnce(True)
+    builder.setOngoing(False)
+    builder.setAutoCancel(True)
+    builder.setProgress(0, 0, False)
+    _add_launch_intent(builder)
+    return builder
+
+
+def _idle_notification():
+    Builder = _autoclass("android.app.Notification$Builder")
+    builder = Builder(_service, CHANNEL_ID)
+    builder.setContentTitle("نازل")
+    builder.setContentText("جاهز للتحميل")
+    builder.setSmallIcon(_service.getApplicationInfo().icon)
+    builder.setOngoing(True)
+    builder.setOnlyAlertOnce(True)
+    builder.setProgress(0, 0, False)
+    _add_launch_intent(builder)
+    return builder
+
+
+def sync_job_notifications(jobs, finished=None):
+    """One notification per job, with the service kept foreground on one of them."""
+    if _service is None:
+        return
+    try:
+        Context = _autoclass("android.content.Context")
+        Manager = _autoclass("android.app.NotificationManager")
+        Channel = _autoclass("android.app.NotificationChannel")
+        manager = _service.getSystemService(Context.NOTIFICATION_SERVICE)
+        manager.createNotificationChannel(
+            Channel(CHANNEL_ID, "نازل", Manager.IMPORTANCE_LOW))
+        current = set()
+        for job in jobs:
+            if not job.get("id"):
+                continue
+            notification_id = _job_notification_id(job["id"])
+            current.add(notification_id)
+            manager.notify(notification_id, _job_notification(job).build())
+        if jobs:
+            first = jobs[0]
+            foreground = _job_notification_id(first["id"])
+            if _foreground_id[0] != foreground:
+                _service.startForeground(foreground, _job_notification(first).build())
+        else:
+            foreground = NOTIFICATION_ID
+            if _foreground_id[0] != foreground:
+                _service.startForeground(foreground, _idle_notification().build())
+        finished_id = None
+        if finished and finished.get("id"):
+            finished_id = _job_notification_id(finished["id"])
+            manager.notify(finished_id, _finished_notification(finished).build())
+        for stale in list(_posted_ids):
+            if stale not in current and stale not in (finished_id, foreground):
+                manager.cancel(stale)
+        _posted_ids.clear()
+        _posted_ids.update(current)
+        if finished_id is not None:
+            _posted_ids.add(finished_id)
+        previous = _foreground_id[0]
+        if previous != foreground and previous not in current and previous != finished_id:
+            manager.cancel(previous)
+        _foreground_id[0] = foreground
+    except Exception as error:
+        log("job notification sync failed: %r" % (error,))
+
+
 # ----- either process, any thread
 class _WakeLease:
     def __init__(self):
