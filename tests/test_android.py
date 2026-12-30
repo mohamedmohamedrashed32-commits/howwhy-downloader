@@ -182,7 +182,7 @@ class PackagingTest(TempHomeTest):
         spec = (ROOT / "buildozer.spec").read_text()
         self.assertIn("package.name = downloader", spec)
         self.assertIn("package.domain = com.nazel", spec)
-        self.assertIn("version = 2.5.0", spec)
+        self.assertIn("version = 2.4.0", spec)
         self.assertIn("android.numeric_version = 2005000", spec)
         self.assertIn("orientation = all", spec)
         self.assertIn("presplash.filename", spec)
