@@ -473,8 +473,9 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
     Downloads = _autoclass("android.provider.MediaStore$Downloads")
     resolver = _context.getContentResolver()
     values = ContentValues()
+    sub = {"audio": "Audio", "log": "Logs"}.get(str(kind), "Video")
     relative_path = "Download/%s/%s/" % (
-        str(folder or config.DOWNLOAD_FOLDER).strip("/"), "Audio" if kind == "audio" else "Video")
+        str(folder or config.DOWNLOAD_FOLDER).strip("/"), sub)
     display_name = source.name
     # MediaStore can contain duplicate display names; choose a free name before
     # inserting so the app never relies on provider-specific collision policy.
@@ -599,3 +600,20 @@ def delete_content_uri(uri):
     if int(deleted) == 0:
         raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
     return int(deleted)
+
+
+def device_summary():
+    """A few lines about the phone, for a report."""
+    lines = []
+    try:
+        Build = _autoclass("android.os.Build")
+        version = _autoclass("android.os.Build$VERSION")
+        lines.append("device: %s %s" % (Build.MANUFACTURER, Build.MODEL))
+        lines.append("android: %s (sdk %s)" % (version.RELEASE, version.SDK_INT))
+    except Exception as error:
+        lines.append("device: unavailable (%r)" % (error,))
+    import platform
+    import sys
+    lines.append("python: %s" % sys.version.split()[0])
+    lines.append("machine: %s" % platform.machine())
+    return lines

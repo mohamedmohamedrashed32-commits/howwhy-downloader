@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import android, config, cookies, downloads, formats, jobs, muxer, native, sites, storage, settings
-from .logs import log
+from .logs import log, log_exception
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
@@ -244,7 +244,7 @@ class Engine:
                 with self._extract_lock:
                     info, rows = self._extract(url)
             except Exception as error:
-                log("scan failed: %r" % (error,))
+                log_exception("scan failed", error)
                 try:
                     info, rows = self._extract_fallback(url)
                 except Exception as second:
@@ -515,7 +515,7 @@ class Engine:
             shutil.rmtree(Path(job["folder"]), ignore_errors=True)
             self.state.say("تم إلغاء التحميل")
         except Exception as error:
-            log("download failed: %r" % (error,))
+            log_exception("download failed", error)
             if self._is_transient_network_error(error):
                 self.job_store.update(job_id, state="paused", speed=0, error=_short(error))
                 self._set_job_row(job, state="paused")

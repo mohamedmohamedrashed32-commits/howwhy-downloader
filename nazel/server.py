@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import config, cookies, downloads, android, media, settings
-from .logs import log
+from .logs import log, log_exception
 
 MAX_BODY = 1024 * 1024
 TEXT = "text/plain; charset=utf-8"
@@ -181,12 +181,30 @@ class Handler(BaseHTTPRequestHandler):
         asset = ASSETS.get("/" if url.path == "/index.html" else url.path)
         if asset is None:
             return self._send(404, "not found")
+
         try:
             data = (config.UI_DIR / asset[0]).read_bytes()
         except OSError as error:
             log("asset missing: %r" % (error,))
             return self._send(500, "asset missing")
         return self._send(200, data, asset[1])
+
+    def export_logs(self):
+        """Write the diagnostic report and hand it to the Android share sheet."""
+        try:
+            from . import logs as logbook
+            bundle = logbook.export_bundle(getattr(self.server, "engine", None))
+            if not config.IS_ANDROID:
+                log("log export: wrote %s" % bundle)
+                return self._json({"shared": False, "path": str(bundle),
+                                   "error": "المشاركة متاحة على أندرويد فقط"})
+            saved = android.save_to_downloads(bundle, kind="log")
+            android.share_content_uri(saved.get("uri", ""), saved.get("mime") or "text/plain")
+            log("log export: shared %s" % saved.get("display_name"))
+            return self._json({"shared": True, "name": saved.get("display_name", "")})
+        except Exception as error:
+            log_exception("log export failed", error)
+            return self._json({"shared": False, "error": "مقدرتش أجهز ملف السجل."})
 
     def _stream_media(self, download_id):
         """Range-aware stream of one published file for the page's player."""
@@ -364,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
                 downloads.remove(record["id"])
                 return self._json({"deleted": True, "file_missing": True,
                                    "error": "الملف كان مش موجود؛ اتمسح السجل."})
+        if path == "/api/logs":
+            return self.export_logs()
         if path == "/api/metrics":
             name = str(payload.get("milestone", ""))[:64]
             if name == "first-paint":

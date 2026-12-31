@@ -5,6 +5,7 @@ import time
 import uuid
 
 from . import files, formats
+from .logs import log
 
 STORE_FILE = "jobs.json"
 STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
@@ -74,9 +75,13 @@ class JobStore:
                 return None
             if "state" in changes and changes["state"] not in STATES:
                 raise ValueError("invalid job state")
+            before = (job.get("state"), job.get("phase"))
             job.update(changes)
             job["updated_at"] = int(time.time())
             self._write_locked()
+            after = (job.get("state"), job.get("phase"))
+            if before != after:
+                log("job %s: %s/%s -> %s/%s" % (job_id, before[0], before[1], after[0], after[1]))
             return dict(job)
 
     def get(self, job_id):

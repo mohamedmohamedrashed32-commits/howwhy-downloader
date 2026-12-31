@@ -1,263 +1,545 @@
 package com.nazel.downloader;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Native byte transfer for the download queue.
+ * Segmented native byte transfer.
  *
- * Python asks for one URL, this class moves the bytes with the platform's own
- * HTTP stack: a ranged resume when a partial file exists, and up to four
- * parallel range connections for a large file. Python only polls counters, so
- * nothing in the transfer pays the bridge cost per chunk.
+ * <p>The file is split into up to four byte ranges and each range is fetched by
+ * its own connection straight into its offset inside one preallocated
+ * {@code <target>.part} file, so nothing is ever concatenated at the end. Each
+ * segment's progress is checkpointed to {@code <target>.part.state} while it
+ * runs and again when the transfer stops, so a pause, a dropped connection or a
+ * force-stop resumes every segment from where that segment stopped instead of
+ * starting the file over.
  *
- * Errors are kept as text (never thrown across the bridge) so the caller can
- * show the real cause in the row.
+ * <p>Python only watches {@link #bytes()} and {@link #total()} twice a second,
+ * so the transfer never crosses the bridge per chunk.
  */
-public class NativeDownloader {
-    private static final int BUFFER = 128 * 1024;
-    private static final long PARALLEL_FROM = 2L * 1024 * 1024;
-    private static final int MAX_THREADS = 4;
+public final class NativeDownloader {
 
-    private final AtomicLong done = new AtomicLong(0);
-    private volatile long total = -1;
+    private static final int MAX_SEGMENTS = 4;
+    private static final long MIN_SEGMENT_BYTES = 1L << 20;
+    private static final long CHECKPOINT_MS = 800L;
+    private static final int TIMEOUT_MS = 20000;
+    private static final int BUFFER_BYTES = 64 * 1024;
+    private static final int ATTEMPTS = 3;
+    private static final String STATE_VERSION = "nazel-segments-1";
+
+    private volatile long downloaded = 0L;
+    private volatile long total = -1L;
     private volatile String error = "";
-    private volatile boolean cancel = false;
-    private volatile boolean paused = false;
+    private volatile boolean pauseRequested = false;
+    private volatile boolean cancelRequested = false;
     private volatile boolean running = false;
-    private Thread[] workers = new Thread[0];
 
-    public long bytes() { return done.get(); }
-    public long total() { return total; }
-    public String error() { return error; }
-    public boolean running() { return running; }
-    public void pause() { paused = true; }
-    public void resume() { paused = false; }
-    public void cancel() { cancel = true; }
+    private final List<Segment> segments = new ArrayList<Segment>();
+    private File partFile;
+    private File stateFile;
+    private String url = "";
+    private String userAgent = "";
+    private String referer = "";
+    private String tag = "";
+    private boolean ranged = false;
 
-    /** Blocking: returns when the file is complete, paused out, or failed. */
+    /** Bytes on disk across every segment. */
+    public long bytes() {
+        return downloaded;
+    }
+
+    /** Total size in bytes, or -1 when the server did not say. */
+    public long total() {
+        return total;
+    }
+
+    /** The last failure as text; empty while it is fine. */
+    public String error() {
+        return error;
+    }
+
+    public boolean running() {
+        return running;
+    }
+
+    public void pause() {
+        pauseRequested = true;
+    }
+
+    public void resume() {
+        pauseRequested = false;
+    }
+
+    public void cancel() {
+        cancelRequested = true;
+        pauseRequested = false;
+    }
+
+    /** One byte range of the file and how much of it is already on disk. */
+    private static final class Segment {
+        final long start;
+        final long end;
+        volatile long done;
+        volatile String failure = "";
+
+        Segment(long start, long end, long done) {
+            this.start = start;
+            this.end = end;
+            this.done = done;
+        }
+
+        long length() {
+            return end < 0 ? -1L : (end - start + 1L);
+        }
+
+        boolean complete() {
+            return end >= 0 && done >= length();
+        }
+    }
+
+    /**
+     * Download {@code url} into {@code path}, resuming what is already on disk.
+     *
+     * @return true only when the whole file is on disk under {@code path}.
+     */
     public boolean start(String url, String path, String userAgent, String referer) {
-        cancel = false;
-        paused = false;
-        error = "";
-        done.set(0);
-        total = -1;
+        if (running) {
+            error = "التحميل شغال بالفعل";
+            return false;
+        }
         running = true;
-        File target = new File(path);
-        File part = new File(path + ".part");
+        downloaded = 0L;
+        total = -1L;
+        error = "";
+        pauseRequested = false;
+        cancelRequested = false;
+        this.url = url == null ? "" : url;
+        this.userAgent = userAgent == null ? "" : userAgent;
+        this.referer = referer == null ? "" : referer;
+        partFile = new File(path + ".part");
+        stateFile = new File(path + ".part.state");
+        segments.clear();
+
         try {
-            long existing = part.isFile() ? part.length() : 0;
-            long length = contentLength(url, userAgent, referer);
-            if (length <= 0 && existing > 0) {
-                existing = 0;
-            }
-            total = length;
-            if (length > PARALLEL_FROM && supportsRanges(url, userAgent, referer)) {
-                downloadParallel(url, part, length, userAgent, referer);
+            Probe probe = probe();
+            total = probe.total;
+            tag = probe.tag;
+            ranged = probe.ranged;
+            List<Segment> saved = loadState(probe);
+            if (saved != null) {
+                segments.addAll(saved);
             } else {
-                downloadSingle(url, part, existing, userAgent, referer);
+                plan(probe.ranged);
             }
-            if (cancel) {
+            preparePart();
+            recount();
+            if (complete()) {
+                return finish();
+            }
+            run();
+            if (cancelRequested) {
                 return false;
             }
-            if (paused) {
+            if (pauseRequested) {
+                saveState();
                 return false;
             }
-            if (part.length() != (total > 0 ? total : part.length())) {
+            if (!error.isEmpty()) {
+                saveState();
+                return false;
+            }
+            if (!complete()) {
                 error = "الملف مانزلش كامل";
+                saveState();
                 return false;
             }
-            if (target.exists() && !target.delete()) {
-                error = "مش قادر أستبدل الملف القديم";
-                return false;
-            }
-            if (!part.renameTo(target)) {
-                error = "مش قادر أحفظ الملف النهائي";
-                return false;
-            }
-            done.set(target.length());
-            return true;
+            return finish();
         } catch (Exception failure) {
             error = describe(failure);
+            saveState();
             return false;
         } finally {
             running = false;
         }
     }
 
-    private String describe(Exception failure) {
-        String message = failure.getMessage();
-        String name = failure.getClass().getSimpleName();
-        return message == null || message.isEmpty() ? name : name + ": " + message;
+    private static final class Probe {
+        long total = -1L;
+        String tag = "";
+        boolean ranged = false;
     }
 
-    private long contentLength(String url, String userAgent, String referer) {
-        HttpURLConnection connection = null;
+    private Probe probe() throws IOException {
+        HttpURLConnection connection = open(url);
         try {
-            connection = open(url, userAgent, referer);
-            connection.setRequestMethod("HEAD");
+            connection.setRequestProperty("Range", "bytes=0-0");
             int code = connection.getResponseCode();
             if (code >= 400) {
-                return -1;
+                throw new IOException("HTTP " + code + " " + url);
             }
-            return connection.getContentLengthLong();
-        } catch (Exception ignored) {
-            return -1;
+            Probe probe = new Probe();
+            probe.tag = tagOf(connection);
+            String contentRange = connection.getHeaderField("Content-Range");
+            String length = connection.getHeaderField("Content-Length");
+            if (code == 206 && contentRange != null && contentRange.indexOf('/') > 0) {
+                probe.total = parseLong(contentRange.substring(contentRange.indexOf('/') + 1), -1L);
+                probe.ranged = probe.total > 0L;
+            } else if (length != null) {
+                probe.total = parseLong(length, -1L);
+                probe.ranged = false;
+            }
+            return probe;
         } finally {
-            if (connection != null) {
-                connection.disconnect();
+            connection.disconnect();
+        }
+    }
+
+    private void plan(boolean ranged) {
+        if (!ranged || total <= 2L * MIN_SEGMENT_BYTES) {
+            segments.add(new Segment(0L, total > 0L ? total - 1L : -1L, 0L));
+            return;
+        }
+        int count = (int) Math.min((long) MAX_SEGMENTS, Math.max(1L, total / MIN_SEGMENT_BYTES));
+        long step = total / count;
+        for (int index = 0; index < count; index++) {
+            long start = index * step;
+            long end = (index == count - 1) ? total - 1L : (start + step - 1L);
+            segments.add(new Segment(start, end, 0L));
+        }
+    }
+
+    private void preparePart() throws IOException {
+        File folder = partFile.getParentFile();
+        if (folder != null && !folder.isDirectory()) {
+            folder.mkdirs();
+        }
+        if (total > 0L) {
+            RandomAccessFile file = new RandomAccessFile(partFile, "rw");
+            try {
+                if (file.length() != total) {
+                    file.setLength(total);
+                }
+            } finally {
+                file.close();
             }
         }
     }
 
-    private boolean supportsRanges(String url, String userAgent, String referer) {
-        HttpURLConnection connection = null;
+    private void run() throws InterruptedException {
+        List<Thread> threads = new ArrayList<Thread>();
+        for (int index = 0; index < segments.size(); index++) {
+            final Segment segment = segments.get(index);
+            if (segment.complete()) {
+                continue;
+            }
+            Thread worker = new Thread(new Runnable() {
+                public void run() {
+                    fetch(segment);
+                }
+            }, "nazel-segment-" + index);
+            worker.setDaemon(true);
+            threads.add(worker);
+        }
+        for (Thread worker : threads) {
+            worker.start();
+        }
+        for (Thread worker : threads) {
+            worker.join();
+        }
+    }
+
+    private void fetch(Segment segment) {
+        int attempt = 0;
+        while (attempt < ATTEMPTS) {
+            if (cancelRequested || pauseRequested || !error.isEmpty()) {
+                return;
+            }
+            HttpURLConnection connection = null;
+            RandomAccessFile file = null;
+            try {
+                connection = open(url);
+                if (ranged && segment.end >= 0L) {
+                    long from = segment.start + segment.done;
+                    connection.setRequestProperty("Range", "bytes=" + from + "-" + segment.end);
+                }
+                int code = connection.getResponseCode();
+                if (code >= 400) {
+                    segment.failure = "HTTP " + code;
+                    if (code != 408 && code != 429 && code < 500) {
+                        error = segment.failure;
+                        return;
+                    }
+                    attempt++;
+                    backoff(attempt);
+                    continue;
+                }
+                if (ranged && segment.end >= 0L && code != 206) {
+                    // The server answered a range request with the whole file;
+                    // writing it at an offset would corrupt the result.
+                    error = "السيرفر مايدعمش التجزئة";
+                    return;
+                }
+                file = new RandomAccessFile(partFile, "rw");
+                if (segment.end >= 0L) {
+                    file.seek(segment.start + segment.done);
+                } else {
+                    file.seek(file.length());
+                }
+                InputStream stream = connection.getInputStream();
+                byte[] buffer = new byte[BUFFER_BYTES];
+                long since = System.currentTimeMillis();
+                int read;
+                while ((read = stream.read(buffer)) > 0) {
+                    if (cancelRequested || pauseRequested) {
+                        saveState();
+                        return;
+                    }
+                    file.write(buffer, 0, read);
+                    segment.done += read;
+                    downloaded += read;
+                    long now = System.currentTimeMillis();
+                    if (now - since >= CHECKPOINT_MS) {
+                        saveState();
+                        since = now;
+                    }
+                }
+                saveState();
+                if (segment.end < 0L || segment.done >= segment.length()) {
+                    return;
+                }
+                attempt++;
+                backoff(attempt);
+            } catch (Exception failure) {
+                if (cancelRequested || pauseRequested) {
+                    saveState();
+                    return;
+                }
+                segment.failure = describe(failure);
+                attempt++;
+                if (attempt >= ATTEMPTS) {
+                    error = segment.failure;
+                    return;
+                }
+                backoff(attempt);
+            } finally {
+                if (file != null) {
+                    try {
+                        file.close();
+                    } catch (IOException ignored) {
+                        // the bytes are already on disk
+                    }
+                }
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }
+        if (!segment.complete() && error.isEmpty()) {
+            error = segment.failure.isEmpty() ? "الشبكة قطعت التحميل" : segment.failure;
+        }
+    }
+
+    private void backoff(int attempt) {
         try {
-            connection = open(url, userAgent, referer);
-            connection.setRequestProperty("Range", "bytes=0-0");
-            return connection.getResponseCode() == 206;
-        } catch (Exception ignored) {
-            return false;
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
-            }
+            Thread.sleep(400L * attempt);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
     }
 
-    private HttpURLConnection open(String url, String userAgent, String referer) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setConnectTimeout(20000);
-        connection.setReadTimeout(30000);
+    private boolean complete() {
+        for (Segment segment : segments) {
+            if (!segment.complete()) {
+                return false;
+            }
+        }
+        return !segments.isEmpty();
+    }
+
+    private void recount() {
+        long sum = 0L;
+        for (Segment segment : segments) {
+            sum += segment.done;
+        }
+        downloaded = sum;
+    }
+
+    private boolean finish() throws IOException {
+        if (total > 0L && downloaded < total) {
+            error = "الملف مانزلش كامل";
+            return false;
+        }
+        String path = partFile.getAbsolutePath();
+        path = path.substring(0, path.length() - ".part".length());
+        File target = new File(path);
+        if (target.exists() && !target.delete()) {
+            error = "ماقدرتش أستبدل الملف القديم";
+            return false;
+        }
+        if (!partFile.renameTo(target)) {
+            error = "ماقدرتش أحفظ الملف";
+            return false;
+        }
+        if (stateFile.exists()) {
+            stateFile.delete();
+        }
+        return true;
+    }
+
+    private HttpURLConnection open(String address) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setConnectTimeout(TIMEOUT_MS);
+        connection.setReadTimeout(TIMEOUT_MS);
         connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("User-Agent", userAgent == null ? "Nazel" : userAgent);
         connection.setRequestProperty("Accept-Encoding", "identity");
-        if (referer != null && !referer.isEmpty()) {
+        if (!userAgent.isEmpty()) {
+            connection.setRequestProperty("User-Agent", userAgent);
+        }
+        if (!referer.isEmpty()) {
             connection.setRequestProperty("Referer", referer);
         }
         return connection;
     }
 
-    private void downloadSingle(String url, File part, long existing, String userAgent, String referer)
-            throws Exception {
-        HttpURLConnection connection = null;
+    private static String tagOf(HttpURLConnection connection) {
+        String etag = connection.getHeaderField("ETag");
+        if (etag != null && !etag.isEmpty()) {
+            return etag.replace('\n', ' ').replace('\r', ' ');
+        }
+        String modified = connection.getHeaderField("Last-Modified");
+        if (modified != null && !modified.isEmpty()) {
+            return modified.replace('\n', ' ').replace('\r', ' ');
+        }
+        return "-";
+    }
+
+    // --- segment state on disk -------------------------------------------------
+
+    private synchronized void saveState() {
+        if (stateFile == null) {
+            return;
+        }
+        File temp = new File(stateFile.getAbsolutePath() + ".tmp");
+        BufferedWriter writer = null;
         try {
-            connection = open(url, userAgent, referer);
-            if (existing > 0) {
-                connection.setRequestProperty("Range", "bytes=" + existing + "-");
+            writer = new BufferedWriter(new FileWriter(temp));
+            writer.write(STATE_VERSION);
+            writer.write("\nurl=" + url);
+            writer.write("\ntotal=" + total);
+            writer.write("\ntag=" + tag);
+            writer.write("\nsegments=" + segments.size());
+            writer.write("\n");
+            for (Segment segment : segments) {
+                writer.write("seg=" + segment.start + " " + segment.end + " " + segment.done + "\n");
             }
-            int code = connection.getResponseCode();
-            boolean resumed = existing > 0 && code == 206;
-            if (code >= 400) {
-                throw new java.io.IOException("HTTP " + code);
+            writer.close();
+            writer = null;
+            if (stateFile.exists()) {
+                stateFile.delete();
             }
-            if (!resumed) {
-                existing = 0;
+            if (!temp.renameTo(stateFile)) {
+                // The next checkpoint will try again; the bytes on disk are safe.
+                temp.delete();
             }
-            done.set(existing);
-            RandomAccessFile file = new RandomAccessFile(part, "rw");
-            try {
-                file.seek(existing);
-                java.io.InputStream stream = connection.getInputStream();
-                byte[] buffer = new byte[BUFFER];
-                int read;
-                while ((read = stream.read(buffer)) > 0) {
-                    if (cancel) {
-                        return;
-                    }
-                    while (paused && !cancel) {
-                        Thread.sleep(150);
-                    }
-                    file.write(buffer, 0, read);
-                    done.addAndGet(read);
+        } catch (Exception ignored) {
+            if (writer != null) {
+                try {
+                    writer.close();
+                } catch (Exception alsoIgnored) {
+                    // nothing else to do
                 }
-            } finally {
-                file.close();
             }
+            temp.delete();
+        }
+    }
+
+    private List<Segment> loadState(Probe probe) {
+        if (stateFile == null || !stateFile.isFile()) {
+            return null;
+        }
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new FileReader(stateFile));
+            String version = reader.readLine();
+            if (!STATE_VERSION.equals(version)) {
+                return null;
+            }
+            String savedUrl = "";
+            long savedTotal = -1L;
+            String savedTag = "";
+            List<Segment> saved = new ArrayList<Segment>();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("url=")) {
+                    savedUrl = line.substring(4);
+                } else if (line.startsWith("total=")) {
+                    savedTotal = parseLong(line.substring(6), -1L);
+                } else if (line.startsWith("tag=")) {
+                    savedTag = line.substring(4);
+                } else if (line.startsWith("seg=")) {
+                    String[] parts = line.substring(4).trim().split(" ");
+                    if (parts.length == 3) {
+                        saved.add(new Segment(parseLong(parts[0], 0L),
+                                parseLong(parts[1], -1L),
+                                parseLong(parts[2], 0L)));
+                    }
+                }
+            }
+            reader.close();
+            reader = null;
+            if (!savedUrl.equals(url) || saved.isEmpty()) {
+                return null;
+            }
+            if (savedTotal > 0L && probe.total > 0L && savedTotal != probe.total) {
+                return null;
+            }
+            if (probe.total > 0L && !"-".equals(probe.tag) && !probe.tag.equals(savedTag)) {
+                return null;
+            }
+            for (Segment segment : saved) {
+                long length = segment.length();
+                if (length > 0L && segment.done > length) {
+                    return null;
+                }
+                if (segment.done < 0L) {
+                    segment.done = 0L;
+                }
+            }
+            return saved;
+        } catch (Exception broken) {
+            return null;
         } finally {
-            if (connection != null) {
-                connection.disconnect();
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (IOException ignored) {
+                    // state will be rewritten
+                }
             }
         }
     }
 
-    private void downloadParallel(String url, File part, long length, String userAgent, String referer)
-            throws Exception {
-        int threads = MAX_THREADS;
-        long chunk = length / threads;
-        RandomAccessFile file = new RandomAccessFile(part, "rw");
-        file.setLength(length);
-        file.close();
-        List<Thread> pool = new ArrayList<Thread>();
-        final String[] failures = new String[threads];
-        for (int index = 0; index < threads; index++) {
-            final int slot = index;
-            final long start = index * chunk;
-            final long end = (index == threads - 1) ? length - 1 : (start + chunk - 1);
-            Thread worker = new Thread(new Runnable() {
-                public void run() {
-                    try {
-                        copyRange(url, part, start, end, userAgent, referer);
-                    } catch (Exception failure) {
-                        failures[slot] = describe(failure);
-                    }
-                }
-            });
-            pool.add(worker);
-            worker.start();
-        }
-        workers = pool.toArray(new Thread[0]);
-        for (Thread worker : pool) {
-            worker.join();
-        }
-        for (String failure : failures) {
-            if (failure != null && !failure.isEmpty()) {
-                throw new java.io.IOException(failure);
-            }
+    private static long parseLong(String text, long fallback) {
+        try {
+            return Long.parseLong(text.trim());
+        } catch (Exception invalid) {
+            return fallback;
         }
     }
 
-    private void copyRange(String url, File part, long start, long end,
-                           String userAgent, String referer) throws Exception {
-        HttpURLConnection connection = null;
-        RandomAccessFile file = null;
-        try {
-            connection = open(url, userAgent, referer);
-            connection.setRequestProperty("Range", "bytes=" + start + "-" + end);
-            int code = connection.getResponseCode();
-            if (code != 206 && code != 200) {
-                throw new java.io.IOException("HTTP " + code);
-            }
-            file = new RandomAccessFile(part, "rw");
-            file.seek(start);
-            java.io.InputStream stream = connection.getInputStream();
-            byte[] buffer = new byte[BUFFER];
-            long position = start;
-            int read;
-            while (position <= end && (read = stream.read(buffer)) > 0) {
-                if (cancel) {
-                    return;
-                }
-                while (paused && !cancel) {
-                    Thread.sleep(150);
-                }
-                int allowed = (int) Math.min(read, end - position + 1);
-                file.write(buffer, 0, allowed);
-                position += allowed;
-                done.addAndGet(allowed);
-            }
-        } finally {
-            if (file != null) {
-                file.close();
-            }
-            if (connection != null) {
-                connection.disconnect();
-            }
-        }
+    private static String describe(Exception failure) {
+        String message = failure.getMessage();
+        String name = failure.getClass().getSimpleName();
+        return message == null || message.isEmpty() ? name : name + ": " + message;
     }
 }

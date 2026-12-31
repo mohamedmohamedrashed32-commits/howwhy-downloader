@@ -38,6 +38,22 @@ class ServerTest(TempHomeTest):
         self.assertEqual(caught.exception.code, code)
         caught.exception.close()
 
+    def test_the_log_export_writes_a_file_off_the_phone(self):
+        result = self.post("/api/logs", {})
+        self.assertFalse(result["shared"])
+        self.assertTrue(result.get("path"), "no report path came back")
+        from pathlib import Path
+        report = Path(result["path"])
+        self.assertTrue(report.is_file())
+        text = report.read_text(encoding="utf-8")
+        self.assertIn("Nazel 2.4.0", text)
+        self.assertIn("log:", text)
+
+    def test_settings_offer_the_log_share_button(self):
+        page = self.open("/").read().decode()
+        self.assertIn('id="log-share"', page)
+        self.assertIn("مشاركة السجل", page)
+
     def test_download_ui_uses_inline_search_and_exposes_download_settings(self):
         page = self.open("/").read().decode()
         self.assertIn('id="scan"', page)

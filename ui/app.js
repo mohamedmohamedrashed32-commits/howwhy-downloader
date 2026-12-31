@@ -534,6 +534,15 @@
       $('download-folder').value = data.download_folder || 'Nazel';
     }).catch(function () { setText($('settings-feedback'), 'تعذر قراءة الإعدادات.'); });
   }
+  $('log-share').addEventListener('click', function () {
+    setText($('log-feedback'), 'بنجهّز الملف...');
+    post('/api/logs').then(function (data) {
+      setText($('log-feedback'), data.shared
+        ? 'الملف جاهز: اختار التطبيق اللي هتبعته بيه.'
+        : (data.error || 'مقدرتش أجهز الملف.'));
+    }).catch(function () { setText($('log-feedback'), 'مقدرتش أجهز الملف.'); });
+  });
+
   $('settings-save').addEventListener('click', function () {
     post('/api/settings', {max_workers:Number($('max-workers').value), download_folder:$('download-folder').value}).then(function (data) {
       setText($('settings-feedback'), data.saved ? 'تم حفظ الإعدادات.' : (data.error || 'مقدرتش أحفظ الإعدادات.'));
