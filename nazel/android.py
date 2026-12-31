@@ -18,7 +18,9 @@ NOTIFICATION_ID = 1  # p4a gives the first declared service this id
 WAKE_LOCK_MS = 60 * 60 * 1000
 MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
         ".webm": "video/webm", ".mkv": "video/x-matroska", ".opus": "audio/ogg",
-        ".ogg": "audio/ogg", ".aac": "audio/aac", ".mov": "video/quicktime"}
+        ".ogg": "audio/ogg", ".aac": "audio/aac", ".mov": "video/quicktime",
+        ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".flac": "audio/flac",
+        ".wav": "audio/wav", ".3gp": "video/3gpp"}
 
 _activity_class = None
 _context = None
@@ -183,10 +185,10 @@ def update_notification(text, percent=None, finished=False):
         Manager = _autoclass("android.app.NotificationManager")
         Builder = _autoclass("android.app.Notification$Builder")
         manager = _service.getSystemService(Context.NOTIFICATION_SERVICE)
-        builder = Builder(_service, CHANNEL_ID)
+        builder = Builder(_service or _context, CHANNEL_ID)
         builder.setContentTitle("نازل")
         builder.setContentText(str(text))
-        builder.setSmallIcon(_service.getApplicationInfo().icon)
+        builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
         builder.setOnlyAlertOnce(True)
         if not finished:
             _add_cancel_action(builder)
@@ -234,18 +236,19 @@ def _job_action_pending(job_id, command, offset):
     Intent = _autoclass("android.content.Intent")
     PendingIntent = _autoclass("android.app.PendingIntent")
     intent = Intent(JOB_ACTION)
-    intent.setClassName(_service, _service.getPackageName() + ".CancelDownloadReceiver")
+    host = _service or _context
+    intent.setClassName(host, host.getPackageName() + ".CancelDownloadReceiver")
     intent.putExtra("job_id", str(job_id))
     intent.putExtra("command", str(command))
     return PendingIntent.getBroadcast(
-        _service, _job_notification_id(job_id) + offset, intent,
+        host, _job_notification_id(job_id) + offset, intent,
         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
 
 
 def _job_notification(job):
     """One determinate notification for a queued, running or paused job."""
     Builder = _autoclass("android.app.Notification$Builder")
-    builder = Builder(_service, CHANNEL_ID)
+    builder = Builder(_service or _context, CHANNEL_ID)
     state = str(job.get("state") or "queued")
     percent = max(0, min(100, int(job.get("percent") or 0)))
     if state == "queued":
@@ -263,16 +266,16 @@ def _job_notification(job):
         parts.append(size)
     builder.setContentTitle(str(job.get("title") or "نازل")[:60])
     builder.setContentText(" · ".join(parts))
-    builder.setSmallIcon(_service.getApplicationInfo().icon)
+    builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
     builder.setOnlyAlertOnce(True)
     builder.setOngoing(True)
     if state == "paused":
-        builder.addAction(_service.getApplicationInfo().icon, "استكمال",
+        builder.addAction((_service or _context).getApplicationInfo().icon, "استكمال",
                           _job_action_pending(job["id"], "resume", 1))
     else:
-        builder.addAction(_service.getApplicationInfo().icon, "إيقاف",
+        builder.addAction((_service or _context).getApplicationInfo().icon, "إيقاف",
                           _job_action_pending(job["id"], "pause", 2))
-    builder.addAction(_service.getApplicationInfo().icon, "إلغاء",
+    builder.addAction((_service or _context).getApplicationInfo().icon, "إلغاء",
                       _job_action_pending(job["id"], "cancel", 3))
     builder.setProgress(100, percent, False)
     _add_launch_intent(builder)
@@ -281,13 +284,13 @@ def _job_notification(job):
 
 def _finished_notification(job):
     Builder = _autoclass("android.app.Notification$Builder")
-    builder = Builder(_service, CHANNEL_ID)
+    builder = Builder(_service or _context, CHANNEL_ID)
     text = {"done": "تم التحميل", "failed": "فشل التحميل",
             "cancelled": "تم الإلغاء", "paused": "متوقف مؤقتًا"}.get(
                 str(job.get("state")), "جاهز")
     builder.setContentTitle(str(job.get("title") or "نازل")[:60])
     builder.setContentText(text)
-    builder.setSmallIcon(_service.getApplicationInfo().icon)
+    builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
     builder.setOnlyAlertOnce(True)
     builder.setOngoing(False)
     builder.setAutoCancel(True)
@@ -298,10 +301,10 @@ def _finished_notification(job):
 
 def _idle_notification():
     Builder = _autoclass("android.app.Notification$Builder")
-    builder = Builder(_service, CHANNEL_ID)
+    builder = Builder(_service or _context, CHANNEL_ID)
     builder.setContentTitle("نازل")
     builder.setContentText("جاهز للتحميل")
-    builder.setSmallIcon(_service.getApplicationInfo().icon)
+    builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
     builder.setOngoing(True)
     builder.setOnlyAlertOnce(True)
     builder.setProgress(0, 0, False)
@@ -311,13 +314,14 @@ def _idle_notification():
 
 def sync_job_notifications(jobs, finished=None):
     """One notification per job, with the service kept foreground on one of them."""
-    if _service is None:
+    host = _service or _context
+    if host is None:
         return
     try:
         Context = _autoclass("android.content.Context")
         Manager = _autoclass("android.app.NotificationManager")
         Channel = _autoclass("android.app.NotificationChannel")
-        manager = _service.getSystemService(Context.NOTIFICATION_SERVICE)
+        manager = host.getSystemService(Context.NOTIFICATION_SERVICE)
         manager.createNotificationChannel(
             Channel(CHANNEL_ID, "نازل", Manager.IMPORTANCE_LOW))
         current = set()
@@ -330,11 +334,11 @@ def sync_job_notifications(jobs, finished=None):
         if jobs:
             first = jobs[0]
             foreground = _job_notification_id(first["id"])
-            if _foreground_id[0] != foreground:
+            if _service is not None and _foreground_id[0] != foreground:
                 _service.startForeground(foreground, _job_notification(first).build())
         else:
             foreground = NOTIFICATION_ID
-            if _foreground_id[0] != foreground:
+            if _service is not None and _foreground_id[0] != foreground:
                 _service.startForeground(foreground, _idle_notification().build())
         finished_id = None
         if finished and finished.get("id"):
@@ -555,20 +559,21 @@ def open_download_stream(uri):
 
 
 def content_uri_exists(uri):
+    """True/False when the provider answered, None when we could not ask."""
     if _context is None:
-        return False
+        return None
     try:
         Uri = _autoclass("android.net.Uri")
         cursor = _context.getContentResolver().query(Uri.parse(str(uri)), None, None, None, None)
         if cursor is None:
-            return False
+            return None
         try:
             return bool(cursor.moveToFirst())
         finally:
             cursor.close()
     except Exception as error:
         log("MediaStore existence check failed: %r" % (error,))
-        return False
+        return None
 
 
 def delete_content_uri(uri):

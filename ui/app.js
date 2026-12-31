@@ -318,12 +318,17 @@
         open.addEventListener('click', function () { openPlayer(record); });
         var share = element('button', '', actions); share.textContent = 'مشاركة'; share.disabled = !!record.missing || !hasUri;
         action(share, '/api/downloads/share', 'قائمة المشاركة مفتوحة.');
-        var remove = element('button', 'delete', actions); remove.textContent = 'حذف'; remove.disabled = !!record.missing || !hasUri;
+        var remove = element('button', 'delete', actions); remove.textContent = 'حذف';
         var confirmRow = element('div', 'confirm-row hidden', item);
         var keepLabel = document.createElement('label');
         var keepBox = document.createElement('input'); keepBox.type = 'checkbox'; keepBox.checked = true;
         keepLabel.appendChild(keepBox);
         keepLabel.appendChild(document.createTextNode(' امسح الملف من الجهاز كمان'));
+        if (record.missing) {
+          keepBox.checked = false;
+          keepBox.disabled = true;
+          keepLabel.lastChild.textContent = ' الملف مش موجود؛ هيتشال السجل بس';
+        }
         confirmRow.appendChild(keepLabel);
         var armed = false;
         function disarm() { armed = false; remove.textContent = 'حذف'; confirmRow.classList.add('hidden'); }

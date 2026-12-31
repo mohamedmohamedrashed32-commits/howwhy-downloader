@@ -349,15 +349,31 @@ class EngineTest(TempHomeTest):
         self.assertEqual(engine.extract_url("java.lang.IllegalArgumentException: Unknown URL <android.net.Uri>"), "")
         self.assertEqual(engine.extract_url("شوف https://example.com/watch حلو"), "https://example.com/watch")
 
-    def test_mp4_placeholder_and_transport_stream_are_rejected(self):
+    def test_a_stream_is_kept_under_its_real_container(self):
+        """TikTok and Facebook serve HLS: the file is saved, never refused."""
         self.make()
-        path = self.home / "fake.mp4"
+        path = self.home / "clip.mp4"
         path.write_bytes(b"x" * 20)
         with self.assertRaises(OSError):
-            self.engine._validate_media(path)
-        path.write_bytes(b"\x47" + b"x" * 2048)
+            self.engine._ensure_media(path)
+        transport = bytearray(b"x" * 4096)
+        transport[0] = 0x47
+        transport[188] = 0x47
+        path.write_bytes(bytes(transport))
+        saved = self.engine._ensure_media(path)
+        self.assertEqual(saved.suffix, ".ts")
+        self.assertTrue(saved.is_file())
+        self.assertFalse(path.exists())
+        webm = self.home / "clip2.webm"
+        webm.write_bytes(b"\x1aE\xdf\xa3" + b"x" * 4096)
+        self.assertEqual(self.engine._ensure_media(webm).suffix, ".webm")
+        mp4 = self.home / "clip3.mp4"
+        mp4.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 4096)
+        self.assertEqual(self.engine._ensure_media(mp4).name, "clip3.mp4")
+        junk = self.home / "clip4.mp4"
+        junk.write_bytes(b"<html>not media</html>" * 100)
         with self.assertRaises(OSError):
-            self.engine._validate_media(path)
+            self.engine._ensure_media(junk)
 
     def test_options(self):
         opts = self.make().options(URL)

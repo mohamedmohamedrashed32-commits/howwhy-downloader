@@ -153,6 +153,29 @@ class ServerTest(TempHomeTest):
 
 
 
+    def test_a_failed_existence_probe_never_blocks_open_or_share(self):
+        record = downloads.add("Clip", {"uri": "content://media/external/downloads/7",
+            "path": "", "display_name": "clip.mp4", "size": 2048,
+            "mime": "video/mp4"}, "video")
+        with mock.patch.object(config, "IS_ANDROID", True), \
+             mock.patch.object(server.android, "content_uri_exists", return_value=None), \
+             mock.patch.object(server.android, "open_content_uri") as opened, \
+             mock.patch.object(server.android, "share_content_uri") as shared:
+            self.assertTrue(self.post("/api/downloads/open", {"id": record["id"]})["opened"])
+            self.assertTrue(self.post("/api/downloads/share", {"id": record["id"]})["shared"])
+        opened.assert_called_once()
+        shared.assert_called_once()
+
+    def test_delete_removes_the_record_when_the_file_is_already_gone(self):
+        record = downloads.add("Clip", {"uri": "content://media/external/downloads/8",
+            "path": "", "display_name": "clip.mp4", "size": 2048,
+            "mime": "video/mp4"}, "video")
+        with mock.patch.object(config, "IS_ANDROID", True), \
+             mock.patch.object(server.android, "content_uri_exists", return_value=False):
+            result = self.post("/api/downloads/delete", {"id": record["id"]})
+        self.assertTrue(result["deleted"])
+        self.assertIsNone(downloads.get(record["id"]))
+
     def test_open_falls_back_to_share_when_no_view_handler_exists(self):
         record = downloads.add("Clip", {"uri": "content://media/external/downloads/9",
             "path": "", "display_name": "clip.mp4", "size": 2048,

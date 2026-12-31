@@ -110,6 +110,13 @@ class State:
                 pass
 
     def restore(self):
+        """Come back with a clean scan screen; only the interruption notice stays.
+
+        A saved scan belongs to a page that no longer exists after a restart:
+        showing its title and qualities again invites starting a download on a
+        list the app has not re-checked. Paused jobs live in the job store and
+        are resumed from the downloads screen instead.
+        """
         try:
             data = json.loads(files.read_private(STATE_FILE))
             rows = [dict(row) for row in data["rows"]]
@@ -118,12 +125,8 @@ class State:
                     return False
         except (ValueError, KeyError, TypeError):
             return False
-        interrupted = bool(data.get("busy"))
-        for row in rows:
-            if row["state"] == "active":
-                row.update(state="failed", percent=0)
-                interrupted = True
-        self.update(rows=rows, url=data.get("url", ""), title=data.get("title", ""),
-                    status=INTERRUPTED if interrupted else data.get("status", ""),
+        interrupted = bool(data.get("busy")) or any(row["state"] == "active" for row in rows)
+        self.update(rows=[], url="", title="",
+                    status=INTERRUPTED if interrupted else "",
                     status_bad=interrupted, busy=False, progress=0.0)
         return True

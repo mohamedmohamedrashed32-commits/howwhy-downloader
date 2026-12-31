@@ -145,7 +145,9 @@ class Handler(BaseHTTPRequestHandler):
             records = downloads.list_downloads()
             for record in records:
                 if config.IS_ANDROID:
-                    record["missing"] = not android.content_uri_exists(record.get("uri", ""))
+                    # Only a positive "gone" answer marks a file missing; a failed
+                    # probe must never disable the row's buttons.
+                    record["missing"] = android.content_uri_exists(record.get("uri", "")) is False
                 else:
                     from pathlib import Path
                     record["missing"] = not Path(record.get("path", "")).is_file()
@@ -275,13 +277,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"opened": False, "error": "الملف مش موجود في السجل"})
             try:
                 if config.IS_ANDROID:
-                    if not android.content_uri_exists(record["uri"]):
+                    # Only a positive "gone" answer blocks the tap; a failed
+                    # probe must not turn into a false "the file is missing".
+                    if android.content_uri_exists(record.get("uri", "")) is False:
                         raise OSError("الملف اتمسح من خارج التطبيق")
                     try:
-                        android.open_content_uri(record["uri"], record.get("mime", "*/*"))
+                        android.open_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
                     except Exception as open_error:
                         if android.is_activity_not_found(open_error):
-                            android.share_content_uri(record["uri"], record.get("mime", "*/*"))
+                            android.share_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
                             return self._json({"opened": False, "shared": True,
                                                "error": "مفيش مشغل مناسب؛ فتحت قائمة المشاركة"})
                         raise
@@ -306,9 +310,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"shared": False, "error": "الملف مش موجود في السجل"})
             try:
                 if config.IS_ANDROID:
-                    if not android.content_uri_exists(record["uri"]):
+                    if android.content_uri_exists(record.get("uri", "")) is False:
                         raise OSError("الملف اتمسح من خارج التطبيق")
-                    android.share_content_uri(record["uri"], record.get("mime", "*/*"))
+                    android.share_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
                 else:
                     return self._json({"shared": False, "error": "المشاركة متاحة على أندرويد فقط"})
                 log("downloads share: no exception")
@@ -326,20 +330,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"deleted": True, "kept_file": True})
             try:
                 if config.IS_ANDROID:
-                    android.delete_content_uri(record["uri"])
+                    if android.content_uri_exists(record.get("uri", "")) is not False:
+                        android.delete_content_uri(record.get("uri", ""))
                 else:
                     from pathlib import Path
                     target = Path(record.get("path", ""))
-                    if not target.is_file():
-                        raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
-                    target.unlink()
+                    if target.is_file():
+                        target.unlink()
                 downloads.remove(record["id"])
                 log("downloads delete: done")
                 return self._json({"deleted": True})
             except Exception as error:
+                # The file is already gone; the row must still be removable.
                 log("delete download failed: %r" % (error,))
-                return self._json({"deleted": False,
-                                   "error": "الملف مش موجود أو اتمسح من خارج التطبيق."})
+                downloads.remove(record["id"])
+                return self._json({"deleted": True, "file_missing": True,
+                                   "error": "الملف كان مش موجود؛ اتمسح السجل."})
         if path == "/api/metrics":
             name = str(payload.get("milestone", ""))[:64]
             if name == "first-paint":

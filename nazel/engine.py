@@ -64,8 +64,8 @@ def _short(error):
         return "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني."
     if "javascript runtime" in raw or "js runtime" in raw:
         return "YouTube محتاج JavaScript runtime مش موجود في النسخة الحالية."
-    if "hls" in raw or "mpeg-ts" in raw or "transport stream" in raw:
-        return "صيغة البث دي مش مدعومة للحفظ كـ MP4 على الجهاز ده."
+    if "no space left" in raw or "enospc" in raw:
+        return "مساحة الجهاز خلصت. امسح ملفات وحاول تاني."
     return "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني."
 
 
@@ -183,14 +183,15 @@ class Engine:
         if entries is not None:
             info = next((e for e in entries if e), {})
         found = info.get("formats") or ([info] if info.get("url") else [])
-        return info, formats.build_rows(found, muxer.available())
+        duration = int(info.get("duration") or 0)
+        return info, formats.build_rows(found, muxer.available(), duration)
 
     def _scan(self, url, epoch):
         started = time.monotonic()
         try:
             with self._extract_lock:
                 info, rows = self._extract(url)
-            title = str(info.get("title") or "")[:60]
+            title = formats.clean_title(info.get("title"))[:60]
         except Exception as error:
             log("scan failed: %r" % (error,))
             with self._lock:
@@ -330,7 +331,7 @@ class Engine:
             if session is None:
                 return
             session.update(
-                title=str(info.get("title") or "")[:120],
+                title=formats.clean_title(info.get("title"))[:120],
                 thumbnail=str(info.get("thumbnail") or ""),
                 duration=int(info.get("duration") or 0),
                 video=[r for r in rows if r["kind"] != "audio"],
@@ -590,7 +591,7 @@ class Engine:
             self._check_control(control or {})
             muxer.merge(video, audio, output, control_check=lambda: self._check_control(control or {}))
         self._check_control(control or {})
-        self._validate_media(output)
+        output = self._ensure_media(output)
         if job_id:
             self.job_store.update(job_id, phase="complete")
         return output
@@ -650,21 +651,47 @@ class Engine:
                    and p.suffix.lower() not in PARTIAL_SUFFIXES]
         if code != 0 or len(outputs) != 1:
             raise OSError("الملف مانزلش كامل أو حجمه غير صالح")
-        self._validate_media(outputs[0])
-        return outputs[0]
+        return self._ensure_media(outputs[0])
 
     @staticmethod
-    def _validate_media(path):
-        """Reject tiny placeholders and transport streams mislabeled as MP4."""
-        size = path.stat().st_size
-        if size < 1024:
+    def sniff_container(head):
+        """Name the container from its first bytes; "" when it is not media."""
+        if len(head) >= 12 and head[4:8] == b"ftyp":
+            return ".mp4"
+        if head[:4] == b"\x1aE\xdf\xa3":
+            return ".webm"
+        if len(head) > 376 and head[0] == 0x47 and head[188] == 0x47:
+            return ".ts"
+        if head[:4] == b"OggS":
+            return ".ogg"
+        if head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+            return ".mp3"
+        if head[:4] == b"fLaC":
+            return ".flac"
+        if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+            return ".wav"
+        return ""
+
+    @classmethod
+    def _ensure_media(cls, path):
+        """Keep whatever the site served, under its real container name.
+
+        A stream that arrives as MPEG-TS or WebM is still a playable file, so it
+        is saved as-is instead of being refused; only a file that is not media
+        at all is rejected.
+        """
+        if path.stat().st_size < 1024:
             raise OSError("الملف المستلم صغير جدًا ومش فيديو صالح")
-        suffix = path.suffix.lower()
         with path.open("rb") as stream:
             head = stream.read(65536)
-        if suffix in (".mp4", ".m4a", ".mov") and (len(head) < 12 or head[4:8] != b"ftyp"):
-            if head[:1] == b"G" or (len(head) > 376 and head[0] == 0x47 and head[188] == 0x47):
-                raise OSError("مصدر HLS وصل كـ MPEG-TS؛ مش هيتحفظ باسم MP4 غير صالح")
-            raise OSError("بنية ملف MP4 غير سليمة؛ الملف اترفض قبل الحفظ")
-        if suffix in (".ts", ".m2ts"):
-            raise OSError("صيغة بث MPEG-TS غير مدعومة للحفظ كملف MP4")
+        detected = cls.sniff_container(head)
+        if not detected:
+            raise OSError("الملف المستلم مش فيديو أو صوت صالح")
+        suffix = path.suffix.lower()
+        if detected == ".mp4" and suffix in (".mp4", ".m4a", ".mov"):
+            return path
+        if suffix == detected:
+            return path
+        target = path.with_suffix(detected)
+        path.replace(target)
+        return target
