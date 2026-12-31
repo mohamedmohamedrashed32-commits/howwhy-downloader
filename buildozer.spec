@@ -8,7 +8,10 @@ source.exclude_dirs = tests,docs,tools,keystore,.github
 version = 2.4.0
 presplash.filename = %(source.dir)s/assets/presplash.png
 icon.filename = %(source.dir)s/assets/presplash.png
-orientation = sensor
+# buildozer only accepts portrait/landscape/all; the manifest value is
+# what actually allows both, with portrait as the default.
+orientation = portrait
+android.manifest.orientation = user
 requirements = python3,sqlite3,android,pyjnius
 p4a.bootstrap = webview
 p4a.port = 5391
