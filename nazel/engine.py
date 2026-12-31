@@ -688,18 +688,56 @@ class Engine:
         ))
 
     def _fetch(self, url, format_id, folder, suffix, job_id, low, high, control):
-        """One transfer, with a single retry that resumes the partial file."""
+        """One transfer, with one repair attempt when it is worth it.
+
+        A cut connection is retried against the same URL because the URL is still
+        good. An expired media URL is not: those are refused with 403/410 and the
+        same URL will keep being refused, so the page is read again first and the
+        fresh URL is written back into the job.
+        """
         try:
             return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
         except (PauseRequested, CancelRequested):
             raise
         except Exception as error:
+            if self._expired_url(error):
+                log("media URL refused; reading the page again: %r" % (error,))
+                if not self._refresh_stream(url, format_id, job_id):
+                    raise
+                return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
             if not self._retryable(error):
                 raise
             log("retrying the transfer once after: %r" % (error,))
             if job_id:
                 self.job_store.update(job_id, phase="retrying")
             return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
+
+    @staticmethod
+    def _expired_url(error):
+        """True when the server refused the media URL itself, not the transfer."""
+        text = str(error).lower()
+        return any(token in text for token in
+                   ("http 403", "403:", "http 410", "410:", "forbidden", "expired"))
+
+    def _refresh_stream(self, url, format_id, job_id=None):
+        """Read the page again and keep the fresh URL for this format.
+
+        Returns False when the page no longer offers that format, which is a
+        real failure rather than something to retry.
+        """
+        try:
+            with self._extract_lock:
+                self._extract(url)
+        except Exception as error:
+            log_exception("re-extraction failed", error)
+            return False
+        stream = (self._plain.get(str(format_id)) or self._direct.get(str(format_id)))
+        if not stream:
+            log("re-extraction did not offer format %s any more" % format_id)
+            return False
+        if job_id:
+            self.job_store.update(job_id, stream=dict(stream), phase="downloading")
+        return True
 
     def _produce(self, url, row, root, job_id=None, control=None, name=""):
         if row["kind"] != "merge":
