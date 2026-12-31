@@ -94,8 +94,12 @@ def retryable(error):
 def expired_url(error):
     """True when the server refused the media URL itself, not the transfer."""
     text = str(error).lower()
+    # Anchored on purpose: the raw exception text often contains the URL, so a
+    # bare "403" would match a video id or a query string and turn an ordinary
+    # retry into a full re-extraction.
     return any(token in text for token in
-               ("403", "410", "forbidden", "expired", "unavailable for legal reasons"))
+               ("http error 403", "http error 410", "403:", "410:",
+                "forbidden", "unavailable for legal reasons"))
 
 
 def sniff_container(head):

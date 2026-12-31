@@ -33,7 +33,7 @@ class RefreshTest(TempHomeTest):
         def download(url, target, *args, **kwargs):
             seen.append(url)
             if len(seen) == 1:
-                raise OSError("java.io.IOException: HTTP 403")
+                raise OSError("java.io.IOException: HTTP Error 403: Forbidden")
             Path(target).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)
             return target
 
@@ -76,7 +76,7 @@ class RefreshTest(TempHomeTest):
         subject = self.engine()
 
         def download(url, target, *args, **kwargs):
-            raise OSError("HTTP 410 Gone")
+            raise OSError("HTTP Error 410: Gone")
 
         def re_extract(url):
             subject._plain.clear()
@@ -87,3 +87,21 @@ class RefreshTest(TempHomeTest):
                 mock.patch.object(subject, "_extract", side_effect=re_extract):
             with self.assertRaises(OSError):
                 subject._fetch(URL, "18", self.home / "dl3", "فيديو", None, 0, 92, {})
+
+    def test_a_number_in_a_url_is_not_a_refusal(self):
+        subject = self.engine()
+        calls = []
+
+        def download(url, target, *args, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                raise OSError("connection reset while reading https://cdn/x/clen=1403.mp4")
+            Path(target).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)
+            return target
+
+        with mock.patch.object(native, "available", return_value=True), \
+                mock.patch.object(native, "download", side_effect=download), \
+                mock.patch.object(subject, "_extract",
+                                  side_effect=AssertionError("re-extracted over a number in a URL")):
+            subject._fetch(URL, "18", self.home / "dl4", "فيديو", None, 0, 92, {})
+        self.assertEqual(calls, ["https://cdn.example.com/old.mp4"] * 2)
