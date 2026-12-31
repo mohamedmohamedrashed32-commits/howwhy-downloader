@@ -145,25 +145,39 @@ class AndroidTest(TempHomeTest):
         values = resolver.insert.call_args[0][1]
         self.assertIn("MyClips/Audio/", str(values.put.call_args_list))
 
-    def test_is_pending_is_written_as_an_integer(self):
-        """MediaStore declares is_pending INTEGER; a String value can be refused."""
+    def test_save_passes_only_strings_to_content_values(self):
+        """The device failed with a PyJNIus overload mismatch on ContentValues.
+
+        Only String values go in now: a boxed Integer or a Python bool cannot be
+        matched to an overload from Python, and the crash came from exactly that.
+        """
         fake = self.java(in_service=True)
         resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, read_end)
         resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
-        resolver.update.return_value = 1
         source = self.home / "clip.mp4"
-        source.write_bytes(b"movie")
+        source.write_bytes(b"movie" * 1000)
         android.save_to_downloads(source, "video", "Nazel")
         values = resolver.insert.call_args[0][1]
-        pending = [call for call in values.put.call_args_list if call[0][0] == "is_pending"]
-        self.assertTrue(pending)
-        for call in pending:
-            self.assertNotIsInstance(call[0][1], str)
-        Integer = fake.get("java.lang.Integer")
-        Integer.valueOf.assert_any_call(1)
-        Integer.valueOf.assert_any_call(0)
+        for call in values.put.call_args_list:
+            column, value = call[0]
+            self.assertIsInstance(value, str, "%s got %r" % (column, value))
+        columns = [call[0][0] for call in values.put.call_args_list]
+        self.assertNotIn("is_pending", columns)
+
+    def test_a_short_copy_is_reported_instead_of_publishing(self):
+        fake = self.java(in_service=True)
+        resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        os.close(write_end)  # the pipe is gone: the copy cannot finish
+        source = self.home / "clip.mp4"
+        source.write_bytes(b"movie" * 1000)
+        with self.assertRaises(OSError):
+            android.save_to_downloads(source, "video", "Nazel")
+        resolver.delete.assert_called_once()
 
     def test_failed_save_removes_the_pending_entry(self):
         fake = self.java(in_service=True)
@@ -173,19 +187,27 @@ class AndroidTest(TempHomeTest):
             android.save_to_downloads(self.home / "clip.mp4")
         resolver.delete.assert_called_once()
 
-    def test_splash_is_requested_before_android_init(self):
+    def test_the_shell_is_not_replaced_by_a_splash(self):
+        """The activity paints the app's own shell; Python must not paint over it."""
         self.java()
-        order = []
         with mock.patch.object(config, "IS_ANDROID", True), \
-                mock.patch.object(android, "show_splash", side_effect=lambda: order.append("splash")), \
-                mock.patch.object(android, "init", side_effect=lambda: order.append("init")), \
+                mock.patch.object(android, "show_splash") as splash, \
+                mock.patch.object(android, "init"), \
                 mock.patch.object(android, "ask_notification_permission"), \
                 mock.patch.object(android, "get_shared_text", return_value=""), \
                 mock.patch.object(android, "start_service", return_value=True), \
                 mock.patch.object(app, "wait_for_service", return_value=5391), \
+                mock.patch.object(android, "load_url"), \
                 mock.patch.object(app, "_sleep_forever"):
             app.run_activity()
-        self.assertEqual(order[:2], ["splash", "init"])
+        splash.assert_not_called()
+
+    def test_the_first_frame_is_the_real_ui(self):
+        shell = (ROOT / "assets" / "boot.html").read_text(encoding="utf-8")
+        self.assertIn("nazel-shell", shell)
+        self.assertIn('id="screen-download"', shell)
+        self.assertIn("بنجهّز التطبيق...", shell)
+        self.assertNotIn('/app.js', shell, "the shell must not wait on the engine")
 
     def test_activity_loads_the_service_page(self):
         fake = self.java()

@@ -506,9 +506,9 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
     values.put("mime_type", MIME.get(source.suffix.lower())
                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
     values.put("relative_path", relative_path)
-    # MediaStore declares is_pending as INTEGER; a String value can be rejected.
-    Integer = _autoclass("java.lang.Integer")
-    values.put("is_pending", Integer.valueOf(1))
+    # Deliberately no is_pending column: it is an INTEGER that PyJNIus cannot box
+    # through ContentValues.put without an overload mismatch, and the row is
+    # usable as soon as the copy below finishes. The copy is verified by size.
     uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
     if uri is None:
         raise OSError("Android could not create a file in Downloads")
@@ -516,12 +516,16 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
         descriptor = resolver.openFileDescriptor(uri, "w")
         if descriptor is None:
             raise OSError("Android could not open the Downloads file")
+        written = 0
         with os.fdopen(descriptor.detachFd(), "wb") as target, source.open("rb") as stream:
-            shutil.copyfileobj(stream, target, 1024 * 1024)
-        values.clear()
-        values.put("is_pending", Integer.valueOf(0))
-        if resolver.update(uri, values, None, None) != 1:
-            raise OSError("Android could not finish publishing the download")
+            while True:
+                block = stream.read(1024 * 1024)
+                if not block:
+                    break
+                target.write(block)
+                written += len(block)
+        if written != source.stat().st_size:
+            raise OSError("Android did not write the whole file to Downloads")
         display_name = source.name
         try:
             cursor = resolver.query(uri, None, None, None, None)

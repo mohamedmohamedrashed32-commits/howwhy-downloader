@@ -97,7 +97,8 @@ def run_activity():
     token = files.load_token()  # created before the service can race for it
     port = 0
     if config.IS_ANDROID:
-        android.show_splash()
+        # The activity already painted the app's own shell from the APK; keep it
+        # on screen instead of replacing it with a different splash.
         android.init()
         # Start Python first and ask for notifications while it boots, so the
         # permission dialog is not dead time in front of the window.

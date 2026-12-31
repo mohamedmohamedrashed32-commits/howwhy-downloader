@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import android, config, cookies, downloads, formats, jobs, muxer, sites, storage, settings
+from . import android, config, cookies, downloads, formats, jobs, muxer, native, sites, storage, settings
 from .logs import log
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -109,6 +109,7 @@ class Engine:
         self._scan_epoch = 0
         self._extract_lock = threading.Lock()
         self._direct = {}  # format id -> {"url", "ext", "headers"} from the fallback path
+        self._plain = {}   # format id -> {"url", "headers"} for a direct http(s) stream
         self._share_lock = threading.Lock()
         self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
@@ -212,6 +213,13 @@ class Engine:
         if entries is not None:
             info = next((e for e in entries if e), {})
         found = info.get("formats") or ([info] if info.get("url") else [])
+        for fmt in found:
+            if not fmt.get("format_id") or not fmt.get("url"):
+                continue
+            if not formats.direct(fmt):
+                continue
+            self._plain[str(fmt["format_id"])] = {
+                "url": fmt["url"], "headers": fmt.get("http_headers") or {}}
         duration = int(info.get("duration") or 0)
         return info, formats.build_rows(found, muxer.available(), duration)
 
@@ -737,6 +745,22 @@ class Engine:
             if config.IS_ANDROID and (now - last_notification[0] >= 1.0 or fraction == 1.0):
                 last_notification[0] = now
                 self.sync_notifications()
+
+        plain = self._plain.get(str(format_id))
+        if plain and native.available():
+            from . import native as native_transfer
+            target = folder / ("%s (%s)%s" % (plain.get("id") or "media", format_id, plain.get("ext") or "mp4"))
+            try:
+                native_transfer.download(
+                    plain["url"], target, plain.get("headers"),
+                    progress=lambda done, total: report(
+                        done, (done / total) if total and total > 0 else None),
+                    control=control)
+            except OSError:
+                # A pause or cancel is not a failure: let the queue classify it.
+                self._check_control(control or {})
+                raise
+            return self._ensure_media(target)
 
         direct = self._direct.get(str(format_id))
         if direct:

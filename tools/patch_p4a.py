@@ -71,6 +71,10 @@ def validate_java(text, path="generated PythonActivity.java"):
 def main(argv):
     if len(argv) < 2:
         raise SystemExit(__doc__.strip())
+    # The first frame is the app's own UI: regenerate the shell from ui/ so it
+    # can never drift from what ships.
+    import subprocess
+    subprocess.run([sys.executable, "tools/make_boot.py"], check=True)
     root = pathlib.Path(argv[1])
     loader = root / "pythonforandroid/bootstraps/webview/build/templates/WebViewLoader.tmpl.java"
     activity = root / "pythonforandroid/bootstraps/webview/build/src/main/java/org/kivy/android/PythonActivity.java"

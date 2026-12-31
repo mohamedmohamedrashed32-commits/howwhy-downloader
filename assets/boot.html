@@ -2,45 +2,1176 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<meta name="nazel-shell" content="1">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <title>Nazel</title>
 <style>
-  html, body {
-    margin: 0; height: 100%; background: #000; color: #f4f4f5;
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    overflow: hidden;
-  }
-  .boot {
-    height: 100%;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 14px;
+@font-face {
+  font-family: NotoKufiArabic;
+  src: url('/static/NotoKufiArabic-Regular.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: NotoKufiArabic;
+  src: url('/static/NotoKufiArabic-Bold.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+*, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #000;
+  color: #f4f4f5;
+  font-family: NotoKufiArabic, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+body { -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font-family: inherit; }
+.hidden { display: none !important; }
+.nz-new {
+  min-height: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+/*      NEW DESIGN: OLED Monochrome Minimal · Compact Premium
+     ========================================================= */
+  .nz-new {
+    min-height: 100%;
+    padding: 8px 13px 82px;
     background:
       radial-gradient(ellipse 90% 42% at 50% -10%, rgba(255,255,255,.055), transparent 65%),
-      #000;
+      #000000;
+    color: #f4f4f5;
+    font-size: 12px;
+    line-height: 1.42;
+    position: relative;
   }
-  .mark {
-    width: 46px; height: 46px; border-radius: 14px;
-    background: #f4f4f5; color: #09090b;
-    display: grid; place-items: center;
+
+  /* Boxless crisp header */
+  .nz-header {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 2px 12px;
   }
-  .mark svg { width: 24px; height: 24px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-  h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; direction: ltr; }
-  .bar { width: 132px; height: 3px; border-radius: 99px; background: rgba(255,255,255,.10); overflow: hidden; }
-  .bar i { display: block; width: 40%; height: 100%; border-radius: 99px; background: #f4f4f5;
-    animation: slide 1.15s ease-in-out infinite; }
-  @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
-  p { margin: 0; font-size: 10.5px; color: #71717a; }
+  .nz-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: #f4f4f5;
+    color: #09090b;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .nz-mark svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 2.1; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .nz-brand {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .nz-brand h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    direction: ltr;
+  }
+  .nz-brand span {
+    font-size: 10px;
+    color: #71717a;
+    font-weight: 400;
+  }
+  .nz-ver {
+    font-size: 10px;
+    color: #71717a;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.08);
+    background: rgba(255,255,255,.025);
+    direction: ltr;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Stack */
+  .nz-stack { display: flex; flex-direction: column; gap: 11px; }
+
+  /* Subtle flat OLED surface (no heavy blur/borders) */
+  .nz-surface {
+    background: #0c0c0e;
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+  .nz-surface.pad { padding: 12px; }
+
+  /* URL Input card */
+  .nz-input-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .nz-input-label span {
+    font-size: 11px;
+    font-weight: 700;
+    color: #e4e4e7;
+  }
+  .nz-input-label small {
+    font-size: 10px;
+    color: #71717a;
+  }
+  .nz-url-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 40px;
+    border-radius: 11px;
+    background: #050506;
+    border: 1px solid rgba(255,255,255,.10);
+    padding: 0 4px;
+    transition: border-color .16s ease, box-shadow .16s ease;
+  }
+  .nz-url-box:focus-within {
+    border-color: rgba(255,255,255,.32);
+    box-shadow: 0 0 0 2px rgba(255,255,255,.06);
+  }
+  .nz-url-box input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: #f4f4f5;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    direction: ltr;
+    text-align: left;
+    padding: 0 6px;
+  }
+  .nz-url-box input::placeholder { color: #52525b; }
+  .nz-icon-btn {
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #a1a1aa;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
+    transition: all .15s ease;
+  }
+  .nz-icon-btn:hover { color: #f4f4f5; background: rgba(255,255,255,.06); }
+  .nz-icon-btn.primary {
+    background: #f4f4f5;
+    color: #09090b;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+  .nz-icon-btn.primary:hover { background: #e4e4e7; }
+  .nz-icon-btn svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Razor-thin progress bar */
+  .nz-progress {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .nz-bar {
+    flex: 1;
+    height: 3px;
+    border-radius: 99px;
+    background: rgba(255,255,255,.08);
+    overflow: hidden;
+  }
+  .nz-bar > i {
+    display: block;
+    height: 100%;
+    width: 0%;
+    background: #f4f4f5;
+    border-radius: inherit;
+    transition: width .22s ease;
+  }
+  .nz-pct {
+    font-size: 10px;
+    color: #71717a;
+    font-variant-numeric: tabular-nums;
+    direction: ltr;
+    min-width: 26px;
+    text-align: left;
+  }
+  .nz-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 7px;
+    font-size: 10.5px;
+    color: #a1a1aa;
+  }
+  .nz-sdot {
+    width: 5px;
+    height: 5px;
+    border-radius: 99px;
+    background: #7fd4ae;
+    flex: none;
+  }
+  .nz-sdot.idle { background: #52525b; }
+  .nz-sdot.warn { background: #e8b878; }
+
+  /* Media title strip (borderless hairline) */
+  .nz-media-strip {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 11px;
+    border-radius: 13px;
+    background: #0c0c0e;
+    border: 1px solid rgba(255,255,255,.06);
+  }
+  .nz-media-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(255,255,255,.05);
+    display: grid;
+    place-items: center;
+    color: #d4d4d8;
+    flex: none;
+  }
+  .nz-media-icon svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.7; fill: none; }
+  .nz-media-info { flex: 1; min-width: 0; }
+  .nz-media-info strong {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 11px;
+    font-weight: 700;
+    color: #f4f4f5;
+  }
+  .nz-media-info small {
+    display: block;
+    font-size: 9.5px;
+    color: #71717a;
+    direction: ltr;
+    text-align: right;
+  }
+
+  /* Group header */
+  .nz-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px 7px;
+    border-bottom: 1px solid rgba(255,255,255,.055);
+  }
+  .nz-group-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .nz-group-title svg {
+    width: 14px;
+    height: 14px;
+    stroke: #a1a1aa;
+    stroke-width: 1.7;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .nz-group-title h3 {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #f4f4f5;
+  }
+  .nz-group-title small {
+    font-size: 9.5px;
+    color: #52525b;
+  }
+  .nz-count {
+    font-size: 10px;
+    color: #71717a;
+    font-variant-numeric: tabular-nums;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(255,255,255,.045);
+  }
+
+  /* Hairline-divided rows (NO box-in-box!) */
+  .nz-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 12px;
+    border-bottom: 1px solid rgba(255,255,255,.045);
+    isolation: isolate;
+    overflow: hidden;
+    transition: background .15s ease;
+  }
+  .nz-row:last-child { border-bottom: 0; }
+  .nz-row:hover { background: rgba(255,255,255,.022); }
+  .nz-row::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--p, 0%);
+    background: rgba(255,255,255,.055);
+    z-index: -1;
+    transition: width .22s linear;
+  }
+  .nz-row::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 1.5px;
+    width: var(--p, 0%);
+    background: rgba(244,244,245,.7);
+    transition: width .22s linear;
+  }
+  .nz-row-text { flex: 1; min-width: 0; }
+  .nz-row-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #f4f4f5;
+    font-variant-numeric: tabular-nums;
+  }
+  .nz-badge {
+    font-size: 9px;
+    font-weight: 700;
+    color: #d4d4d8;
+    background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.10);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+  .nz-row-meta {
+    font-size: 9.8px;
+    color: #71717a;
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Compact pill buttons */
+  .nz-pill {
+    flex: none;
+    height: 27px;
+    min-width: 56px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.06);
+    color: #f4f4f5;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: all .15s ease;
+    font-variant-numeric: tabular-nums;
+  }
+  .nz-pill:active { transform: scale(.96); }
+  .nz-pill.solid {
+    background: #f4f4f5;
+    color: #09090b;
+    border-color: transparent;
+  }
+  .nz-pill.solid:hover { background: #e4e4e7; }
+  .nz-pill.done {
+    background: rgba(127,212,174,.10);
+    color: #96e0bf;
+    border-color: rgba(127,212,174,.22);
+  }
+  .nz-pill.warn {
+    background: rgba(232,184,120,.10);
+    color: #ecc896;
+    border-color: rgba(232,184,120,.24);
+  }
+  .nz-pill.ghost {
+    background: transparent;
+    color: #a1a1aa;
+    border-color: rgba(255,255,255,.10);
+    min-width: 0;
+    padding: 0 9px;
+    height: 26px;
+    font-size: 10px;
+  }
+  .nz-pill.danger {
+    background: transparent;
+    color: #e58888;
+    border-color: rgba(229,136,136,.18);
+    min-width: 0;
+    padding: 0 9px;
+    height: 26px;
+    font-size: 10px;
+  }
+  .nz-x-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.10);
+    background: rgba(255,255,255,.04);
+    color: #a1a1aa;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
+    padding: 0;
+  }
+  .nz-x-btn svg { width: 12px; height: 12px; stroke: currentColor; stroke-width: 2; fill: none; }
+
+  /* Download entry compact */
+  .nz-file-row {
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(255,255,255,.045);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .nz-file-row:last-child { border-bottom: 0; }
+  .nz-file-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .nz-file-thumb {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.06);
+    display: grid;
+    place-items: center;
+    color: #d4d4d8;
+    flex: none;
+  }
+  .nz-file-thumb svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.7; fill: none; }
+  .nz-file-info { flex: 1; min-width: 0; }
+  .nz-file-info strong {
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    color: #f4f4f5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nz-file-info small {
+    display: block;
+    font-size: 9.8px;
+    color: #71717a;
+    direction: ltr;
+    text-align: right;
+  }
+  .nz-file-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .nz-file-actions .nz-pill { height: 26px; font-size: 10px; }
+  .nz-confirm-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 9px;
+    background: rgba(229,136,136,.07);
+    border: 1px solid rgba(229,136,136,.18);
+    font-size: 10px;
+    color: #e4b4b4;
+  }
+  .nz-confirm-bar label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .nz-confirm-bar input { accent-color: #f4f4f5; margin: 0; }
+
+  /* Video player screen */
+  .nz-player-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(255,255,255,.06);
+  }
+  .nz-player-top .grow { flex: 1; min-width: 0; }
+  .nz-player-top h3 { margin: 0; font-size: 11.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nz-player-top small { font-size: 9.8px; color: #71717a; }
+  .nz-video-box {
+    position: relative;
+    margin: 10px;
+    border-radius: 12px;
+    aspect-ratio: 16 / 10;
+    background:
+      radial-gradient(circle at 50% 45%, rgba(255,255,255,.08), transparent 55%),
+      linear-gradient(180deg, #121215, #050506);
+    border: 1px solid rgba(255,255,255,.07);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    overflow: hidden;
+  }
+  .nz-play-center {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+  }
+  .nz-play-circle {
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    background: rgba(244,244,245,.92);
+    color: #09090b;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,.6);
+  }
+  .nz-play-circle svg { width: 17px; height: 17px; fill: currentColor; margin-left: 2px; }
+  .nz-video-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: linear-gradient(transparent, rgba(0,0,0,.85));
+    font-size: 9.5px;
+    color: #d4d4d8;
+    direction: ltr;
+    font-variant-numeric: tabular-nums;
+  }
+  .nz-video-scrub { flex: 1; height: 3px; border-radius: 99px; background: rgba(255,255,255,.22); position: relative; }
+  .nz-video-scrub i { position: absolute; inset: 0 auto 0 0; width: 38%; border-radius: inherit; background: #f4f4f5; }
+
+  /* Settings screen */
+  .nz-field-label {
+    display: block;
+    font-size: 10.5px;
+    color: #a1a1aa;
+    margin-bottom: 5px;
+    font-weight: 500;
+  }
+  .nz-input, .nz-select, .nz-textarea {
+    width: 100%;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.09);
+    background: #050506;
+    color: #f4f4f5;
+    font: inherit;
+    font-size: 11px;
+    padding: 8px 10px;
+    outline: none;
+  }
+  .nz-input, .nz-select { height: 36px; padding: 0 10px; }
+  .nz-textarea {
+    min-height: 76px;
+    resize: none;
+    direction: ltr;
+    text-align: left;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10px;
+    line-height: 1.45;
+  }
+  .nz-btn-row { display: flex; gap: 7px; margin-top: 9px; }
+  .nz-btn-full {
+    flex: none;
+    height: 34px;
+    padding: 0 14px;
+    line-height: 32px;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.10);
+    background: rgba(255,255,255,.05);
+    color: #f4f4f5;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .nz-btn-full.solid {
+    background: #f4f4f5;
+    color: #09090b;
+    border-color: transparent;
+  }
+  .nz-hint {
+    margin: 7px 0 0;
+    font-size: 9.8px;
+    color: #63636b;
+    line-height: 1.5;
+  }
+  .nz-settings-group { display: flex; flex-direction: column; gap: 10px; }
+  .nz-about {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 13px;
+  }
+  .nz-about strong { font-size: 12.5px; display: block; direction: ltr; text-align: right; }
+  .nz-about small { font-size: 10px; color: #71717a; }
+  .nz-about-badge {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: #f4f4f5;
+    color: #09090b;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 14px;
+  }
+
+  /* Floating Pill Bottom Nav */
+  .nz-nav-wrap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 12px;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .nz-floating-nav {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(18, 18, 21, 0.86);
+    border: 1px solid rgba(255,255,255,.11);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    box-shadow: 0 12px 32px rgba(0,0,0,.78), inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  .nz-nav-btn {
+    border: 0;
+    background: transparent;
+    color: #71717a;
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    height: 40px;
+    min-width: 78px;
+    padding: 0 13px;
+    border-radius: 999px;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    transition: all .18s ease;
+  }
+  .nz-nav-btn svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .nz-nav-btn.active {
+    background: rgba(255,255,255,.11);
+    color: #f4f4f5;
+  }
+
+  /* Share bottom sheet overlay */
+  .nz-sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,.62);
+    backdrop-filter: blur(3px);
+    display: flex;
+    align-items: flex-end;
+    z-index: 20;
+  }
+  .nz-sheet {
+    width: 100%;
+    max-height: 76%;
+    display: flex;
+    flex-direction: column;
+    background: #0c0c0e;
+    border-top-left-radius: 22px;
+    border-top-right-radius: 22px;
+    border-top: 1px solid rgba(255,255,255,.12);
+    box-shadow: 0 -16px 40px rgba(0,0,0,.75);
+    padding: 8px 13px 16px;
+  }
+  .nz-grabber {
+    width: 34px;
+    height: 3.5px;
+    border-radius: 999px;
+    background: rgba(255,255,255,.22);
+    margin: 0 auto 10px;
+  }
+  .nz-sheet-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255,255,255,.06);
+  }
+  .nz-sheet-thumb {
+    width: 54px;
+    height: 38px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #27272a, #111113);
+    border: 1px solid rgba(255,255,255,.08);
+    display: grid;
+    place-items: center;
+    color: #a1a1aa;
+    flex: none;
+  }
+  .nz-sheet-head .grow { flex: 1; min-width: 0; }
+  .nz-sheet-head h3 {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .nz-sheet-head small { font-size: 9.5px; color: #71717a; display: block; margin-top: 2px; direction: ltr; text-align: right; }
+  .nz-sheet-sec { font-size: 10px; font-weight: 700; color: #71717a; margin: 10px 2px 3px; }
+  .nz-sheet-scroll { overflow-y: auto; scrollbar-width: none; }
+
+  /* Boot splash screen */
+  .nz-boot {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    background:
+      radial-gradient(circle at 50% 44%, rgba(255,255,255,.045), transparent 48%),
+      #000000;
+  }
+  .nz-boot-mark {
+    width: 48px;
+    height: 48px;
+    border-radius: 15px;
+    background: #f4f4f5;
+    color: #09090b;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 12px 34px rgba(0,0,0,.7);
+  }
+  .nz-boot-mark svg { width: 24px; height: 24px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .nz-boot h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+  .nz-boot-bar {
+    width: 92px;
+    height: 2.5px;
+    border-radius: 99px;
+    background: rgba(255,255,255,.10);
+    overflow: hidden;
+    position: relative;
+  }
+  .nz-boot-bar i {
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 42%;
+    border-radius: inherit;
+    background: #f4f4f5;
+    animation: nz-indet 1.25s ease-in-out infinite;
+  }
+  @keyframes nz-indet {
+    0% { left: -45%; }
+    100% { left: 105%; }
+  }
+  .nz-boot p { margin: 0; font-size: 10.5px; color: #71717a; }
+
+  /* =========================================================
+     OLD DESIGN SNAPSHOT (for honest Before / After comparison)
+     ========================================================= */
+
+/* ---------- app shell ----------
+   The nav sits in the flow at the bottom, not over it, so no row can hide
+   behind it at any scroll position. */
+.screen { display: none; }
+.screen.active { display: flex; }
+
+#screen-download, #screen-downloads, #screen-settings, #screen-player {
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.nz-nav-wrap {
+  position: static;
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 6px;
+  margin-top: auto;
+}
+
+.nz-stack { gap: 10px; }
+
+/* progress bars driven by --p */
+.nz-row { --p: 0%; }
+/* the page is RTL: progress fills from the right, not the left */
+.nz-row::before { display: none; }
+.nz-row::after { inset: auto 0 0 auto; }
+.nz-bar { direction: rtl; }
+.nz-row.active::before, .nz-row.paused::before, .nz-row.queued::before { z-index: 0; }
+.nz-row-text, .nz-row > button { position: relative; z-index: 1; }
+
+.nz-item-empty {
+  padding: 14px 12px;
+  color: #71717a;
+  font-size: 11px;
+  text-align: center;
+}
+
+.nz-media-strip { align-items: center; }
+.nz-media-info strong { display: block; }
+
+/* player */
+.nz-video-box { aspect-ratio: auto; display: flex; align-items: center; justify-content: center; background: #050506; }
+.nz-video-box video { width: 100%; height: 100%; max-height: 62vh; border-radius: 10px; background: #000; }
+
+/* downloads list */
+.nz-file-row { --p: 0%; }
+.nz-confirm-bar { margin-top: 7px; }
+
+/* settings fields */
+.nz-field-label { display: block; font-size: 10px; color: #71717a; margin-bottom: 4px; }
+.nz-select, .nz-input, .nz-textarea {
+  width: 100%;
+  background: rgba(255,255,255,.04);
+  border: 1px solid rgba(255,255,255,.10);
+  color: #f4f4f5;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  outline: none;
+}
+.nz-textarea { min-height: 76px; resize: vertical; direction: ltr; text-align: left; }
+.nz-btn-row { display: flex; gap: 7px; }
+.nz-btn-row .nz-btn-full { flex: 1; }
+
+/* offline banner */
+.nz-offline {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(229,136,136,.16);
+  border: 1px solid rgba(229,136,136,.3);
+  color: #f0b7b7;
+  font-size: 10.5px;
+  z-index: 30;
+}
+
+
+
+/* ---------- landscape: two columns, everything reachable ---------- */
+@media (orientation: landscape) {
+  .nz-new { padding: 6px 14px 0; font-size: 12px; }
+  .nz-header { padding: 2px 2px 8px; }
+
+  #screen-download.active {
+    display: grid;
+    grid-template-columns: minmax(250px, 34%) 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+    overflow: hidden;
+  }
+  #screen-download > .nz-surface.pad { grid-column: 1; grid-row: 1; }
+  #title-strip { grid-column: 1; grid-row: 2; }
+  #formats-area {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: stretch;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    min-height: 0;
+    padding-bottom: 6px;
+    scrollbar-width: none;
+  }
+  /* cards keep their content height; the column scrolls instead of squashing them */
+  #formats-area > .nz-surface { flex: 0 0 auto; }
+  #formats-area::-webkit-scrollbar { display: none; }
+  #formats-area.hidden { display: none !important; }
+
+  #screen-downloads.active, #screen-settings.active {
+    display: block;
+    column-count: 2;
+    column-gap: 10px;
+    overflow-y: auto;
+    min-height: 0;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+  #screen-downloads.active > .nz-surface,
+  #screen-settings.active > .nz-surface {
+    break-inside: avoid;
+    margin-bottom: 10px;
+  }
+  #screen-player.active { display: flex; }
+  .nz-video-box video { max-height: 54vh; }
+
+  .nz-floating-nav { padding: 3px; }
+  .nz-nav-btn { height: 34px; padding: 0 12px; font-size: 10px; }
+}
+
+/* ---------- portrait: one column, the screen itself scrolls ---------- */
+@media (orientation: portrait) {
+  .nz-new { padding: 10px 14px 0; }
+  .nz-header { padding: 4px 2px 10px; }
+  #screen-download.active {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  #screen-download.active::-webkit-scrollbar { display: none; }
+  #formats-area { display: flex; flex-direction: column; gap: 10px; }
+  #formats-area > .nz-surface { flex: 0 0 auto; }
+  #screen-downloads.active, #screen-settings.active {
+    display: block;
+    column-count: 1;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  #screen-downloads.active > .nz-surface,
+  #screen-settings.active > .nz-surface { margin-bottom: 10px; }
+  .nz-video-box video { max-height: 42vh; }
+  .nz-nav-btn { height: 38px; }
+}
+
 </style>
 </head>
 <body>
-  <div class="boot">
-    <div class="mark" aria-hidden="true">
+<div class="nz-new" id="app">
+  <header class="nz-header">
+    <div class="nz-mark" aria-hidden="true">
       <svg viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/></svg>
     </div>
-    <h2>Nazel</h2>
-    <div class="bar"><i></i></div>
-    <p>بنجهّز التطبيق...</p>
+    <div class="nz-brand">
+      <h2>Nazel</h2>
+      <span>نزّل الفيديو أو الصوت</span>
+    </div>
+    <span class="nz-ver">2.4</span>
+  </header>
+
+  <div id="offline" class="nz-offline hidden">مفيش اتصال بالسيرفر، بيحاول تاني</div>
+
+  <!-- ============ التحميل ============ -->
+  <section class="nz-stack screen active" id="screen-download">
+    <div class="nz-surface pad">
+      <div class="nz-input-label">
+        <span>رابط التحميل</span>
+        <small>YouTube · Facebook · Instagram</small>
+      </div>
+      <div class="nz-url-box">
+        <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…" aria-label="الرابط">
+        <button class="nz-icon-btn" id="url-clear" title="مسح" aria-label="مسح الرابط">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+        <button class="nz-icon-btn primary" id="scan" title="فحص" aria-label="فحص الرابط">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        </button>
+      </div>
+      <div class="nz-progress">
+        <div class="nz-bar"><i id="bar" style="width:0%"></i></div>
+        <span class="nz-pct" id="progress-number" dir="ltr">0%</span>
+      </div>
+      <div class="nz-status">
+        <span class="nz-sdot idle" id="status-dot"></span>
+        <span id="status" aria-live="polite"></span>
+      </div>
+      <div id="feedback" class="nz-hint" aria-live="polite"></div>
+    </div>
+
+    <div class="nz-media-strip hidden" id="title-strip">
+      <div class="nz-media-icon">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9.5 5 2.5-5 2.5z"/></svg>
+      </div>
+      <div class="nz-media-info">
+        <strong id="media-title"></strong>
+        <small id="media-meta"></small>
+      </div>
+    </div>
+
+    <div id="formats-area" class="hidden">
+      <div class="nz-surface" id="video-card">
+        <div class="nz-group-head">
+          <div class="nz-group-title">
+            <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9.5 5 2.5-5 2.5z"/></svg>
+            <h3>فيديو</h3>
+            <small>ملف واحد</small>
+          </div>
+          <span class="nz-count" id="count-video">0</span>
+        </div>
+        <div id="video"></div>
+      </div>
+
+      <div class="nz-surface" id="audio-card">
+        <div class="nz-group-head">
+          <div class="nz-group-title">
+            <svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>
+            <h3>صوت</h3>
+            <small>بدون فيديو</small>
+          </div>
+          <span class="nz-count" id="count-audio">0</span>
+        </div>
+        <div id="audio"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ التنزيلات ============ -->
+  <section class="nz-stack screen" id="screen-downloads">
+    <div class="nz-surface">
+      <div class="nz-group-head">
+        <div class="nz-group-title">
+          <svg viewBox="0 0 24 24"><path d="M12 4v12m-4.5-4.5L12 16l4.5-4.5M5 20h14"/></svg>
+          <h3>الجارية</h3>
+          <small>شغالة وموقوفة</small>
+        </div>
+        <span class="nz-count" id="count-jobs">0</span>
+      </div>
+      <div id="jobs-list"></div>
+    </div>
+
+    <div class="nz-surface">
+      <div class="nz-group-head">
+        <div class="nz-group-title">
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <h3>الملفات المحفوظة</h3>
+        </div>
+        <span class="nz-count" id="count-downloads">0</span>
+      </div>
+      <div id="downloads-feedback" class="nz-hint" aria-live="polite"></div>
+      <div id="downloads-list"></div>
+    </div>
+  </section>
+
+  <!-- ============ المشاهدة ============ -->
+  <section class="nz-stack screen" id="screen-player">
+    <div class="nz-surface">
+      <div class="nz-player-top">
+        <button class="nz-x-btn" id="player-back" aria-label="رجوع">
+          <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div class="grow">
+          <h3 id="player-title">المشاهدة</h3>
+          <small id="player-meta"></small>
+        </div>
+        <button class="nz-pill ghost" id="player-external">فتح خارجي</button>
+      </div>
+      <div class="nz-video-box">
+        <video id="player" controls playsinline preload="metadata"></video>
+      </div>
+      <div id="player-feedback" class="nz-hint" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <!-- ============ الإعدادات ============ -->
+  <section class="nz-stack screen" id="screen-settings">
+    <div class="nz-surface pad nz-settings-group">
+      <div class="nz-group-title">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+        <h3>التنزيلات</h3>
+      </div>
+      <div>
+        <label class="nz-field-label" for="max-workers">أقصى عدد تنزيلات متزامنة</label>
+        <select class="nz-select" id="max-workers">
+          <option value="1">1 تنزيل</option>
+          <option value="2">2 تنزيل</option>
+          <option value="3">3 تنزيلات</option>
+        </select>
+      </div>
+      <div>
+        <label class="nz-field-label" for="download-folder">اسم المجلد داخل Download</label>
+        <input class="nz-input" id="download-folder" type="text" value="Nazel" dir="ltr">
+      </div>
+      <button class="nz-btn-full solid" id="settings-save">حفظ الإعدادات</button>
+      <p class="nz-hint" id="settings-feedback" aria-live="polite"></p>
+      <p class="nz-hint">هيتحفظ الفيديو والصوت داخل مجلدين فرعيين Video و Audio.</p>
+    </div>
+
+    <div class="nz-surface pad">
+      <div class="nz-group-title" style="margin-bottom:8px;">
+        <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 4 4 0 0 1-5-5 4 4 0 0 1-4-4z"/><circle cx="8.5" cy="10.5" r=".7"/><circle cx="10.5" cy="15" r=".7"/></svg>
+        <h3>كوكيز YouTube</h3>
+        <small id="cookie-status" style="margin-right:auto;color:#7fd4ae;"></small>
+      </div>
+      <label class="nz-field-label" for="cookie-text">الصق محتوى ملف الكوكيز بصيغة Netscape</label>
+      <textarea class="nz-textarea" id="cookie-text" placeholder="# Netscape HTTP Cookie File"></textarea>
+      <div class="nz-btn-row" style="margin-top:7px;">
+        <button class="nz-btn-full solid" id="cookie-save">حفظ</button>
+        <button class="nz-btn-full" id="cookie-clear">مسح</button>
+      </div>
+      <p class="nz-hint">الكوكيز بتتخزن على الجهاز فقط ولا يتم مشاركتها.</p>
+    </div>
+
+    <div class="nz-surface nz-about">
+      <div>
+        <strong>Nazel</strong>
+        <small>الإصدار 2.4.0</small>
+      </div>
+      <span class="nz-about-badge">N</span>
+    </div>
+  </section>
+
+  <div class="nz-nav-wrap">
+    <nav class="nz-floating-nav" aria-label="التنقل">
+      <button class="nz-nav-btn active" data-screen="download" aria-current="page">
+        <svg viewBox="0 0 24 24"><path d="M12 4v12m-4.5-4.5L12 16l4.5-4.5M5 20h14"/></svg>
+        <span>التحميل</span>
+      </button>
+      <button class="nz-nav-btn" data-screen="downloads">
+        <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>التنزيلات</span>
+      </button>
+      <button class="nz-nav-btn" data-screen="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+        <span>الإعدادات</span>
+      </button>
+    </nav>
   </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var status = document.getElementById('status');
+  var dot = document.getElementById('status-dot');
+  if (status) { status.textContent = 'بنجهّز التطبيق...'; }
+  if (dot) { dot.className = 'nz-sdot'; }
+  var scan = document.getElementById('scan');
+  if (scan) { scan.disabled = true; scan.classList.add('working'); }
+  var url = document.getElementById('url');
+  if (url) { url.setAttribute('placeholder', 'بنجهّز التطبيق...'); }
+})();
+</script>
 </body>
 </html>
