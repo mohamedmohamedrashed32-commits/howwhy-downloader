@@ -19,9 +19,12 @@ behind one interface; every byte transfer keeps its own resume state on disk.
    bytes, speed, error`. Every transition is logged. The store survives process
    death: interrupted jobs resume, user-paused jobs stay paused.
 4. **Extraction** - `nazel/engine.py` + yt-dlp, `nazel/sites/*.py` for per-site
-   behaviour (`DOMAINS`, `FAILURE_HINT`, `YDL_OPTIONS`) resolved by host, and
-   `nazel/fallback.py` as a second implementation behind the same call. A host
-   with no module falls through to yt-dlp's generic extractor.
+   behaviour resolved by host: `DOMAINS`, `FAILURE_HINT`, `YDL_OPTIONS`, and an
+   optional `extract(url)` that returns `{id, title, formats}` with plain
+   http(s) URLs and is tried before yt-dlp (`nazel/sites/__init__.py`,
+   `sites.extract`). `nazel/fallback.py` is a second implementation behind the
+   same call. A host with no module, or a module that declines, falls through to
+   yt-dlp's generic extractor.
 5. **Transfer** - `nazel/native.py` -> `NativeDownloader.java` (segmented,
    resumable, platform HTTP) for plain http(s) formats; yt-dlp's own downloader
    for fragmented streams (HLS/DASH); `fallback.download` for direct URLs found
@@ -35,8 +38,13 @@ behind one interface; every byte transfer keeps its own resume state on disk.
 
 ## Rules that keep the layers apart
 
-- Only the service process touches the engine. The activity starts the service
-  and points the WebView at it, so downloads outlive the window.
+- The service process owns the engine; the activity starts it and points the
+  WebView at it, so downloads outlive the window. One exception, deliberate and
+  narrow: if the service cannot be started at all, the activity serves in its
+  own process (`app.py`, `if not port: port = serve().port`) so the app still
+  opens. If the service was started but is slow, the activity waits twice and
+  then shows an error instead of starting a second engine over the same
+  `jobs.json`.
 - Extraction never writes files; transfer never chooses formats; storage never
   decides names.
 - A job's identity is `(url, job_id)`. A row is bound to both, never to a
@@ -48,7 +56,7 @@ behind one interface; every byte transfer keeps its own resume state on disk.
 
 - Transfer: one yt-dlp stream -> segmented native ranges, each segment writing
   its own offset into one preallocated `.part` and checkpointing that offset to
-  `.part.state` (done).
+  the job store's `files_dir/jobs/<job_id>.parts` (done).
 - Diagnostics: a rolling timestamped log plus a one-tap report shared from
   Settings (done).
 - Sites: `nazel/sites/` covers youtube, facebook, instagram, x/twitter, reddit,
