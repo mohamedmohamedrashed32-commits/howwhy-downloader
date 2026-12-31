@@ -12,11 +12,23 @@ from .logs import log
 from .state import State
 
 PORT_FILE = "port.txt"
-SERVICE_WAIT_SECONDS = 8.0
+SERVICE_WAIT_SECONDS = 6.0
+WARMUP_DELAY_SECONDS = 2.5
+
+
+def _warm_up():
+    """Load the heavy downloader only once the page is already on screen."""
+    time.sleep(WARMUP_DELAY_SECONDS)
+    engine.preload()
 
 
 def serve():
-    """Build the state and engine and start serving them."""
+    """Build the state and engine and start serving them.
+
+    The page must be able to load before anything optional is ready: serving
+    starts first, and the yt-dlp import (seconds of CPU on the phone) runs
+    afterwards on an idle thread instead of holding up the first frame.
+    """
     state = State()
     state.restore()
     cookies.refresh(state)
@@ -26,7 +38,7 @@ def serve():
     running.engine = worker_engine
     log("milestone service-serving %.3f" % time.monotonic())
     files.write_private(PORT_FILE, "%d\n" % running.port)
-    threading.Thread(target=engine.preload, daemon=True).start()
+    threading.Thread(target=_warm_up, daemon=True).start()
     return running
 
 
@@ -87,6 +99,9 @@ def run_activity():
     if config.IS_ANDROID:
         android.show_splash()
         android.init()
+        # Start Python first and ask for notifications while it boots, so the
+        # permission dialog is not dead time in front of the window.
+        started = android.start_service()
         android.ask_notification_permission()
         shared_text = android.get_shared_text()
         if shared_text:
@@ -94,7 +109,7 @@ def run_activity():
         launch_screen = android.get_launch_screen()
         if launch_screen:
             files.write_private("pending-screen.txt", launch_screen)
-        if android.start_service():
+        if started:
             port = wait_for_service()
         if not port:
             log("no background service; serving from the activity")

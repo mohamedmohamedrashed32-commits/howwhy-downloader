@@ -82,6 +82,7 @@ class Engine:
         self._scan_running = False
         self._scan_epoch = 0
         self._extract_lock = threading.Lock()
+        self._direct = {}  # format id -> {"url", "ext", "headers"} from the fallback path
         self._share_lock = threading.Lock()
         self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
@@ -186,27 +187,40 @@ class Engine:
         duration = int(info.get("duration") or 0)
         return info, formats.build_rows(found, muxer.available(), duration)
 
+    def _extract_fallback(self, url):
+        """Second extraction path; the module is imported only when it is used."""
+        from . import fallback
+        info = fallback.search(url)
+        for fmt in info.get("formats") or []:
+            self._direct[str(fmt["format_id"])] = {
+                "url": fmt["url"], "ext": fmt["ext"],
+                "headers": fmt.get("http_headers") or fallback.HEADERS,
+            }
+        duration = int(info.get("duration") or 0)
+        return info, formats.build_rows(info.get("formats") or [], muxer.available(), duration)
+
     def _scan(self, url, epoch):
         started = time.monotonic()
+        found = False
         try:
-            with self._extract_lock:
-                info, rows = self._extract(url)
+            try:
+                with self._extract_lock:
+                    info, rows = self._extract(url)
+            except Exception as error:
+                log("scan failed: %r" % (error,))
+                try:
+                    info, rows = self._extract_fallback(url)
+                except Exception as second:
+                    log("fallback scan failed: %r" % (second,))
+                    with self._lock:
+                        current = epoch == self._scan_epoch
+                    if current:
+                        self.state.say(sites.failure_hint(url, error)
+                                       or "فشل الفحص: " + _short(error), bad=True)
+                    return
+                log("fallback scan used for %s" % url)
             title = formats.clean_title(info.get("title"))[:60]
-        except Exception as error:
-            log("scan failed: %r" % (error,))
-            with self._lock:
-                current = epoch == self._scan_epoch
-            if current:
-                self.state.say(sites.failure_hint(url, error) or "فشل الفحص: " + _short(error), bad=True)
-        else:
-            with self._lock:
-                current = epoch == self._scan_epoch
-            if current:
-                if rows:
-                    self.state.update(rows=rows, title=title, status="العنوان: " + title[:40])
-                    self._reconcile_rows()
-                else:
-                    self.state.say("مفيش جودات اتلاقت", bad=True)
+            found = True
         finally:
             with self._lock:
                 current = epoch == self._scan_epoch
@@ -216,7 +230,16 @@ class Engine:
             log("milestone scan-done %.3f took=%.3f current=%s"
                 % (time.monotonic(), time.monotonic() - started, current))
             if current:
-                self.state.update(scan_running=False, busy=busy)
+                if found and rows:
+                    self.state.update(rows=rows, title=title,
+                                      status="العنوان: " + title[:40],
+                                      scan_running=False, busy=busy)
+                    self._reconcile_rows()
+                elif found:
+                    self.state.say("مفيش جودات اتلاقت", bad=True)
+                    self.state.update(scan_running=False, busy=busy)
+                else:
+                    self.state.update(scan_running=False, busy=busy)
             self.state.save()
 
     def download(self, row_id):
@@ -314,18 +337,25 @@ class Engine:
                 return {"job_id": job["id"], "uri": job.get("published_uri", "")}
         return None
 
+    def _fail_share(self, session_id, url, error):
+        with self._share_lock:
+            session = self._shares.get(session_id)
+            if session is not None:
+                session.update(status="failed",
+                               error=sites.failure_hint(url, error) or _short(error))
+
     def _share_extract(self, session_id, url):
         try:
             with self._extract_lock:
                 info, rows = self._extract(url)
         except Exception as error:
             log("share scan failed: %r" % (error,))
-            with self._share_lock:
-                session = self._shares.get(session_id)
-                if session is not None:
-                    session.update(status="failed",
-                                   error=sites.failure_hint(url, error) or _short(error))
-            return
+            try:
+                info, rows = self._extract_fallback(url)
+            except Exception as second:
+                log("fallback share scan failed: %r" % (second,))
+                self._fail_share(session_id, url, error)
+                return
         with self._share_lock:
             session = self._shares.get(session_id)
             if session is None:
@@ -628,10 +658,13 @@ class Engine:
                 fraction = (data.get("downloaded_bytes") or 0) / total
             elif data.get("fragment_count"):
                 fraction = (data.get("fragment_index") or 0) / data["fragment_count"]
-            downloaded = int(data.get("downloaded_bytes") or 0)
-            now = time.monotonic()
+            report(int(data.get("downloaded_bytes") or 0), fraction)
+
+        def report(downloaded, fraction):
+            """One progress update, shared by both download paths."""
             if fraction is not None:
                 best[0] = max(best[0], low + min(1.0, fraction) * (high - low))
+            now = time.monotonic()
             if not sample["time"]:
                 sample["time"], sample["bytes"] = now, downloaded
             elif now - sample["time"] >= 0.5:
@@ -648,11 +681,20 @@ class Engine:
                     self.state.update(progress=self._aggregate_locked())
             else:
                 self.state.set_progress(format_id, best[0])
-            # Streams without a total never report a fraction; the notification
-            # must still move, so it is driven by time and bytes, not by percent.
             if config.IS_ANDROID and (now - last_notification[0] >= 1.0 or fraction == 1.0):
                 last_notification[0] = now
                 self.sync_notifications()
+
+        direct = self._direct.get(str(format_id))
+        if direct:
+            target = folder / ("%s (%s)%s" % (direct.get("id") or "media", format_id, direct["ext"]))
+            from . import fallback
+            fallback.download(
+                direct["url"], target, direct.get("headers"),
+                progress=lambda done, total: (
+                    self._check_control(control or {}),
+                    report(done, (done / total) if total else None)))
+            return self._ensure_media(target)
 
         def select(context):
             return (f for f in context.get("formats", [])

@@ -3,92 +3,201 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#050506">
+<meta name="theme-color" content="#000000">
 <title>Nazel</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<main class="wrap">
-  <header class="header">
-    <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg></div>
-    <div class="brand-copy"><h1>Nazel</h1><p>نزّل الفيديو بصوته، أو الصوت لوحده</p></div>
-    <span class="version-chip">2.4.0</span>
+<div class="nz-new" id="app">
+  <header class="nz-header">
+    <div class="nz-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/></svg>
+    </div>
+    <div class="nz-brand">
+      <h2>Nazel</h2>
+      <span>نزّل الفيديو أو الصوت</span>
+    </div>
+    <span class="nz-ver">2.4</span>
   </header>
 
-  <div id="offline" class="offline hidden"><span class="dot"></span><span>مفيش اتصال بالسيرفر، بيحاول تاني</span></div>
+  <div id="offline" class="nz-offline hidden">مفيش اتصال بالسيرفر، بيحاول تاني</div>
 
-  <section id="screen-download" class="screen active" aria-label="التحميل">
-    <section class="glass input-card">
-      <div class="section-heading"><span class="heading-icon">↗</span><div><h2>رابط التحميل</h2><p>الصق رابط الفيديو أو المنشور</p></div></div>
-      <div class="url-wrap"><input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"><button id="scan" class="search-button" aria-label="فحص الرابط" title="فحص الرابط"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg></button><button id="url-clear" class="clear-button" aria-label="مسح الرابط">×</button></div>
-      <div class="progress-line"><div class="bar"><i id="bar"></i></div><span id="progress-number" dir="ltr">0%</span></div>
-      <div class="status-wrap"><span class="status-dot"></span><div class="status" id="status" aria-live="polite"></div></div>
-      <div id="feedback" class="feedback" aria-live="polite"></div>
-    </section>
-    <section id="title-strip" class="glass title-strip hidden"><span class="eyebrow">المقطع</span><div id="media-title"></div></section>
-    <div id="formats-area" class="formats-column hidden">
-      <section id="video-card" class="glass format-card hidden">
-        <div class="list-head"><div class="format-icon">▣</div><div class="format-title"><h2>فيديو</h2><span>ملف واحد</span></div><span class="count" id="count-video">0</span></div>
-        <div class="items" id="video"></div>
-      </section>
-      <section id="audio-card" class="glass format-card hidden">
-        <div class="list-head"><div class="format-icon audio-icon">♫</div><div class="format-title"><h2>صوت</h2><span>بدون فيديو</span></div><span class="count" id="count-audio">0</span></div>
-        <div class="items" id="audio"></div>
-      </section>
+  <!-- ============ التحميل ============ -->
+  <section class="nz-stack screen active" id="screen-download">
+    <div class="nz-surface pad">
+      <div class="nz-input-label">
+        <span>رابط التحميل</span>
+        <small>YouTube · Facebook · Instagram</small>
+      </div>
+      <div class="nz-url-box">
+        <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…" aria-label="الرابط">
+        <button class="nz-icon-btn" id="url-clear" title="مسح" aria-label="مسح الرابط">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+        <button class="nz-icon-btn primary" id="scan" title="فحص" aria-label="فحص الرابط">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        </button>
+      </div>
+      <div class="nz-progress">
+        <div class="nz-bar"><i id="bar" style="width:0%"></i></div>
+        <span class="nz-pct" id="progress-number" dir="ltr">0%</span>
+      </div>
+      <div class="nz-status">
+        <span class="nz-sdot idle" id="status-dot"></span>
+        <span id="status" aria-live="polite"></span>
+      </div>
+      <div id="feedback" class="nz-hint" aria-live="polite"></div>
+    </div>
+
+    <div class="nz-media-strip hidden" id="title-strip">
+      <div class="nz-media-icon">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9.5 5 2.5-5 2.5z"/></svg>
+      </div>
+      <div class="nz-media-info">
+        <strong id="media-title"></strong>
+        <small id="media-meta"></small>
+      </div>
+    </div>
+
+    <div id="formats-area" class="hidden">
+      <div class="nz-surface" id="video-card">
+        <div class="nz-group-head">
+          <div class="nz-group-title">
+            <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9.5 5 2.5-5 2.5z"/></svg>
+            <h3>فيديو</h3>
+            <small>ملف واحد</small>
+          </div>
+          <span class="nz-count" id="count-video">0</span>
+        </div>
+        <div id="video"></div>
+      </div>
+
+      <div class="nz-surface" id="audio-card">
+        <div class="nz-group-head">
+          <div class="nz-group-title">
+            <svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>
+            <h3>صوت</h3>
+            <small>بدون فيديو</small>
+          </div>
+          <span class="nz-count" id="count-audio">0</span>
+        </div>
+        <div id="audio"></div>
+      </div>
     </div>
   </section>
 
-  <section id="screen-downloads" class="screen" aria-label="التنزيلات">
-    <section class="glass format-card" id="jobs-card">
-      <div class="list-head"><div class="format-icon">↓</div><div class="format-title"><h2>التحميلات الجارية</h2><span>شغالة وموقوفة</span></div><span class="count" id="count-jobs">0</span></div>
-      <div class="items" id="jobs-list"><div class="empty">مفيش تحميل شغال.</div></div>
-    </section>
-    <section class="glass format-card downloads-card">
-      <div class="list-head"><div class="format-icon">↓</div><div class="format-title"><h2>التنزيلات</h2><span>الملفات المحفوظة على الجهاز</span></div><span class="count" id="count-downloads">0</span></div>
-      <div id="downloads-feedback" class="feedback" aria-live="polite"></div>
-      <div class="items" id="downloads-list"><div class="empty">لسه مفيش ملفات محفوظة.</div></div>
-    </section>
-  </section>
-
-  <section id="screen-player" class="screen" aria-label="المشاهدة">
-    <section class="glass format-card player-card">
-      <div class="player-head">
-        <button id="player-back" class="player-back" aria-label="رجوع">→</button>
-        <div class="grow"><h2 id="player-title">المشاهدة</h2><small id="player-meta"></small></div>
-        <button id="player-external" class="secondary small">فتح خارجي</button>
+  <!-- ============ التنزيلات ============ -->
+  <section class="nz-stack screen" id="screen-downloads">
+    <div class="nz-surface">
+      <div class="nz-group-head">
+        <div class="nz-group-title">
+          <svg viewBox="0 0 24 24"><path d="M12 4v12m-4.5-4.5L12 16l4.5-4.5M5 20h14"/></svg>
+          <h3>الجارية</h3>
+          <small>شغالة وموقوفة</small>
+        </div>
+        <span class="nz-count" id="count-jobs">0</span>
       </div>
-      <video id="player" controls playsinline preload="metadata"></video>
-      <div id="player-feedback" class="feedback" aria-live="polite"></div>
-    </section>
+      <div id="jobs-list"></div>
+    </div>
+
+    <div class="nz-surface">
+      <div class="nz-group-head">
+        <div class="nz-group-title">
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <h3>الملفات المحفوظة</h3>
+        </div>
+        <span class="nz-count" id="count-downloads">0</span>
+      </div>
+      <div id="downloads-feedback" class="nz-hint" aria-live="polite"></div>
+      <div id="downloads-list"></div>
+    </div>
   </section>
 
-  <section id="screen-settings" class="screen" aria-label="الإعدادات">
-    <section id="cookies-card" class="glass cookies-card">
-      <div class="settings-heading"><span class="cookie-symbol">◈</span><div><h2>كوكيز YouTube</h2><small id="cookie-status"></small></div></div>
-      <label class="label" for="cookie-text">الصق محتوى ملف الكوكيز بصيغة Netscape</label>
-      <textarea id="cookie-text" dir="ltr" placeholder="# Netscape HTTP Cookie File" spellcheck="false"></textarea>
-      <div class="row"><button id="cookie-save" class="primary small">حفظ</button><button id="cookie-clear" class="secondary small">مسح</button></div>
-      <p class="hint">الكوكيز بتتخزن على الجهاز بس. صدّرها من المتصفح بعد تسجيل الدخول إلى YouTube، ولا تشاركها مع أي حد.</p>
-      <p class="hint">لو ظهر رفض 429 أو طلب تسجيل الدخول، جرّب كوكيز حديثة. لو ظهر خطأ شبكة، افحص اتصال الإنترنت.</p>
-    </section>
-    <section class="glass settings-card">
-      <div class="settings-heading"><span class="cookie-symbol">◉</span><div><h2>التنزيلات</h2><small>تحكم في عدد التنزيلات ومكان حفظها</small></div></div>
-      <label class="label" for="max-workers">أقصى عدد تنزيلات متزامنة</label>
-      <select id="max-workers" class="settings-select"><option value="1">1 تنزيل</option><option value="2">2 تنزيل</option><option value="3">3 تنزيلات</option><option value="4">4 تنزيلات</option></select>
-      <label class="label" for="download-folder">اسم المجلد داخل Download</label>
-      <input id="download-folder" class="settings-input" type="text" value="Nazel" maxlength="120" dir="ltr" autocomplete="off">
-      <button id="settings-save" class="primary small">حفظ الإعدادات</button>
-      <p class="hint">هيتحفظ الفيديو والصوت داخل مجلدين فرعيين Video وAudio.</p>
-    </section>
-    <section class="glass settings-card about-card"><div><h2>Nazel</h2><p>الإصدار 2.4.0</p></div><span class="about-mark">N</span></section>
-    <div id="settings-feedback" class="feedback" aria-live="polite"></div>
+  <!-- ============ المشاهدة ============ -->
+  <section class="nz-stack screen" id="screen-player">
+    <div class="nz-surface">
+      <div class="nz-player-top">
+        <button class="nz-x-btn" id="player-back" aria-label="رجوع">
+          <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div class="grow">
+          <h3 id="player-title">المشاهدة</h3>
+          <small id="player-meta"></small>
+        </div>
+        <button class="nz-pill ghost" id="player-external">فتح خارجي</button>
+      </div>
+      <div class="nz-video-box">
+        <video id="player" controls playsinline preload="metadata"></video>
+      </div>
+      <div id="player-feedback" class="nz-hint" aria-live="polite"></div>
+    </div>
   </section>
-</main>
-<nav class="bottom-nav" aria-label="التنقل الرئيسي">
-  <button class="nav-item active" data-screen="download" aria-current="page"><span>↓</span><small>التحميل</small></button>
-  <button class="nav-item" data-screen="downloads"><span>▤</span><small>التنزيلات</small></button>
-  <button class="nav-item" data-screen="settings"><span>⚙</span><small>الإعدادات</small></button>
-</nav>
+
+  <!-- ============ الإعدادات ============ -->
+  <section class="nz-stack screen" id="screen-settings">
+    <div class="nz-surface pad nz-settings-group">
+      <div class="nz-group-title">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+        <h3>التنزيلات</h3>
+      </div>
+      <div>
+        <label class="nz-field-label" for="max-workers">أقصى عدد تنزيلات متزامنة</label>
+        <select class="nz-select" id="max-workers">
+          <option value="1">1 تنزيل</option>
+          <option value="2">2 تنزيل</option>
+          <option value="3">3 تنزيلات</option>
+        </select>
+      </div>
+      <div>
+        <label class="nz-field-label" for="download-folder">اسم المجلد داخل Download</label>
+        <input class="nz-input" id="download-folder" type="text" value="Nazel" dir="ltr">
+      </div>
+      <button class="nz-btn-full solid" id="settings-save">حفظ الإعدادات</button>
+      <p class="nz-hint" id="settings-feedback" aria-live="polite"></p>
+      <p class="nz-hint">هيتحفظ الفيديو والصوت داخل مجلدين فرعيين Video و Audio.</p>
+    </div>
+
+    <div class="nz-surface pad">
+      <div class="nz-group-title" style="margin-bottom:8px;">
+        <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 4 4 0 0 1-5-5 4 4 0 0 1-4-4z"/><circle cx="8.5" cy="10.5" r=".7"/><circle cx="10.5" cy="15" r=".7"/></svg>
+        <h3>كوكيز YouTube</h3>
+        <small id="cookie-status" style="margin-right:auto;color:#7fd4ae;"></small>
+      </div>
+      <label class="nz-field-label" for="cookie-text">الصق محتوى ملف الكوكيز بصيغة Netscape</label>
+      <textarea class="nz-textarea" id="cookie-text" placeholder="# Netscape HTTP Cookie File"></textarea>
+      <div class="nz-btn-row" style="margin-top:7px;">
+        <button class="nz-btn-full solid" id="cookie-save">حفظ</button>
+        <button class="nz-btn-full" id="cookie-clear">مسح</button>
+      </div>
+      <p class="nz-hint">الكوكيز بتتخزن على الجهاز فقط ولا يتم مشاركتها.</p>
+    </div>
+
+    <div class="nz-surface nz-about">
+      <div>
+        <strong>Nazel</strong>
+        <small>الإصدار 2.4.0</small>
+      </div>
+      <span class="nz-about-badge">N</span>
+    </div>
+  </section>
+
+  <div class="nz-nav-wrap">
+    <nav class="nz-floating-nav" aria-label="التنقل">
+      <button class="nz-nav-btn active" data-screen="download" aria-current="page">
+        <svg viewBox="0 0 24 24"><path d="M12 4v12m-4.5-4.5L12 16l4.5-4.5M5 20h14"/></svg>
+        <span>التحميل</span>
+      </button>
+      <button class="nz-nav-btn" data-screen="downloads">
+        <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>التنزيلات</span>
+      </button>
+      <button class="nz-nav-btn" data-screen="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+        <span>الإعدادات</span>
+      </button>
+    </nav>
+  </div>
+</div>
 <script src="/app.js"></script>
 </body>
 </html>

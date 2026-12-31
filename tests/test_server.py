@@ -40,10 +40,11 @@ class ServerTest(TempHomeTest):
 
     def test_download_ui_uses_inline_search_and_exposes_download_settings(self):
         page = self.open("/").read().decode()
-        self.assertIn('id="scan" class="search-button"', page)
-        self.assertNotIn("فحص الرابط</span>", page)
+        self.assertIn('id="scan"', page)
         self.assertIn('id="max-workers"', page)
         self.assertIn('id="download-folder"', page)
+        self.assertIn('id="video"', page)
+        self.assertIn('id="jobs-list"', page)
         self.assertNotIn("الفقاعة العائمة", page)
 
     def test_boot_sets_the_cookie_and_serves_the_page(self):
