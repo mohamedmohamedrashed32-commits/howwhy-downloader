@@ -205,7 +205,24 @@ class Engine:
         return True
 
     def _extract(self, url):
-        """One yt-dlp extraction: the site's info dict and the page's two lists."""
+        """The site's info dict and the page's two lists.
+
+        A site module that knows how to read the page itself answers first; only
+        what it declines, or fails at, reaches yt-dlp.
+        """
+        quick = sites.extract(url)
+        if quick and quick.get("formats"):
+            info = {"id": quick.get("id") or "", "title": quick.get("title") or "",
+                    "formats": quick["formats"]}
+            for fmt in quick["formats"]:
+                if fmt.get("url") and formats.direct(fmt):
+                    self._plain[str(fmt["format_id"])] = {
+                        "url": fmt["url"], "headers": fmt.get("http_headers") or {},
+                        "id": info["id"], "ext": fmt.get("ext") or "mp4",
+                        "via": "native"}
+            duration = int(info.get("duration") or 0)
+            log("site module handled %s" % url)
+            return info, formats.build_rows(info["formats"], muxer.available(), duration)
         import yt_dlp
         with yt_dlp.YoutubeDL(self.options(url, skip_download=True)) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -714,7 +731,8 @@ class Engine:
         return self._pretty_name(output, name)
 
     def fetch(self, url, format_id, folder, suffix, job_id, low, high, control=None):
-        import yt_dlp
+        # yt-dlp is imported only where it is actually used: a format the native
+        # transfer or a site module can take never needs it.
         folder.mkdir(parents=True, exist_ok=True)
         best = [low]
         last_notification = [0.0]
@@ -800,6 +818,8 @@ class Engine:
         # The file name must not depend on the page title: a title that changes
         # between attempts (view counters, live streams) would make yt-dlp miss
         # the existing .part file and start the transfer over.
+        import yt_dlp
+
         template = "%(id).40B [" + str(format_id) + "] (" + suffix + ").%(ext)s"
         opts = self.options(url, outtmpl=str(folder / template), format=select,
                             progress_hooks=[progress])
