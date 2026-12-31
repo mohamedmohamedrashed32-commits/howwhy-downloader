@@ -18,7 +18,7 @@ PAYLOAD = [{
         "id": "abc123", "title": "A clip",
         "secure_media": {"reddit_video": {
             "fallback_url": "https://v.redd.it/abc123/DASH_720.mp4?source=fallback",
-            "height": 720, "size": 5242880}},
+            "height": 720, "size": 5242880, "is_gif": True}},
     }}]},
 }]
 
@@ -34,6 +34,15 @@ class RedditModuleTest(unittest.TestCase):
         self.assertEqual(fmt["ext"], "mp4")
         self.assertEqual(fmt["height"], 720)
         self.assertIn("User-Agent", fmt["http_headers"])
+
+    def test_a_post_whose_sound_is_a_separate_stream_is_left_to_yt_dlp(self):
+        payload = [{"data": {"children": [{"data": {
+            "id": "abc123", "title": "A clip",
+            "secure_media": {"reddit_video": {
+                "fallback_url": "https://v.redd.it/abc123/DASH_720.mp4",
+                "height": 720, "is_gif": False}}}}]}}]
+        self.assertIsNone(reddit.extract(URL, opener=lambda url: json.dumps(payload)),
+                          "a silent video must never be saved as the result")
 
     def test_a_post_without_video_is_declined(self):
         payload = [{"data": {"children": [{"data": {"id": "x", "title": "text post"}}]}}]

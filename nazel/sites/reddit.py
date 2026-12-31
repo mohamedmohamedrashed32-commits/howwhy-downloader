@@ -70,8 +70,13 @@ def extract(url, opener=None):
         return None
     media = post.get("secure_media") or post.get("media") or {}
     video = (media or {}).get("reddit_video") or {}
-    source = video.get("fallback_url") or video.get("hls_url") or ""
+    source = video.get("fallback_url") or ""
     if not source:
+        return None
+    if not video.get("is_gif"):
+        # Reddit's fallback_url is the video track on its own; the sound lives in
+        # a separate DASH stream. Taking it here would save a silent video, so
+        # leave the post to yt-dlp, which fetches both and joins them.
         return None
     height = int(video.get("height") or 0)
     label = "%dp" % height if height else "sd"
