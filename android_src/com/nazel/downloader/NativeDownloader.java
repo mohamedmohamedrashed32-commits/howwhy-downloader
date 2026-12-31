@@ -177,11 +177,13 @@ public final class NativeDownloader {
                 saveState();
                 return false;
             }
-            if (!complete()) {
+            if (total > 0L && !complete()) {
                 error = "الملف مانزلش كامل";
                 saveState();
                 return false;
             }
+            // With no known length there is no segment to "complete": the stream
+            // ending without an error is the whole answer.
             return finish();
         } catch (Exception failure) {
             error = describe(failure);
@@ -218,10 +220,13 @@ public final class NativeDownloader {
             if (code == 206 && contentRange != null && contentRange.indexOf('/') > 0) {
                 probe.total = parseLong(contentRange.substring(contentRange.indexOf('/') + 1), -1L);
                 probe.ranged = probe.total > 0L;
-            } else if (length != null) {
+            } else if (code == 200 && length != null) {
                 probe.total = parseLong(length, -1L);
                 probe.ranged = false;
             }
+            // A 206 without Content-Range tells us the length of this range, not
+            // of the file, so nothing can be planned from it: total stays -1 and
+            // the transfer runs as one unknown-length stream.
             return probe;
         } finally {
             connection.disconnect();
