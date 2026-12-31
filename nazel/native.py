@@ -33,8 +33,6 @@ def download(url, target, headers=None, progress=None, control=None):
     `progress(downloaded, total)` is called while it runs, `control` is the same
     {"pause": bool, "cancel": bool} dict the queue already uses.
     """
-    from jnius import PythonJavaClass, java_method  # noqa: F401  (imported for side effects)
-
     Downloader = _autoclass("com.nazel.downloader.NativeDownloader")
     job = Downloader()
     headers = headers or {}

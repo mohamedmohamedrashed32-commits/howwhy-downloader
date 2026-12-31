@@ -219,7 +219,8 @@ class Engine:
             if not formats.direct(fmt):
                 continue
             self._plain[str(fmt["format_id"])] = {
-                "url": fmt["url"], "headers": fmt.get("http_headers") or {}}
+                "url": fmt["url"], "headers": fmt.get("http_headers") or {},
+                "id": info.get("id") or "", "ext": fmt.get("ext") or "mp4"}
         duration = int(info.get("duration") or 0)
         return info, formats.build_rows(found, muxer.available(), duration)
 
