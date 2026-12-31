@@ -184,7 +184,12 @@ public final class NativeDownloader {
             return finish();
         } catch (Exception failure) {
             error = describe(failure);
-            saveState();
+            // Nothing was planned, so there is nothing to record: writing here
+            // would replace a good segment map with an empty one and throw away
+            // everything already downloaded.
+            if (!segments.isEmpty()) {
+                saveState();
+            }
             return false;
         } finally {
             running = false;
@@ -397,6 +402,11 @@ public final class NativeDownloader {
             error = "الملف مانزلش كامل";
             return false;
         }
+        if (total > 0L && partFile.isFile() && partFile.length() != total) {
+            // A counter can agree with itself while the file on disk does not.
+            error = "حجم الملف على الجهاز مش مطابق";
+            return false;
+        }
         String path = partFile.getAbsolutePath();
         path = path.substring(0, path.length() - ".part".length());
         File target = new File(path);
@@ -455,6 +465,7 @@ public final class NativeDownloader {
             writer.write("\nurl=" + url);
             writer.write("\ntotal=" + total);
             writer.write("\ntag=" + tag);
+            writer.write("\nranged=" + (ranged ? "1" : "0"));
             writer.write("\nsegments=" + segments.size());
             writer.write("\n");
             for (Segment segment : segments) {
@@ -495,6 +506,7 @@ public final class NativeDownloader {
             String savedUrl = "";
             long savedTotal = -1L;
             String savedTag = "";
+            String savedRanged = "";
             List<Segment> saved = new ArrayList<Segment>();
             String line;
             while ((line = reader.readLine()) != null) {
@@ -504,6 +516,8 @@ public final class NativeDownloader {
                     savedTotal = parseLong(line.substring(6), -1L);
                 } else if (line.startsWith("tag=")) {
                     savedTag = line.substring(4);
+                } else if (line.startsWith("ranged=")) {
+                    savedRanged = line.substring(7);
                 } else if (line.startsWith("seg=")) {
                     String[] parts = line.substring(4).trim().split(" ");
                     if (parts.length == 3) {
@@ -524,6 +538,13 @@ public final class NativeDownloader {
             if (probe.total > 0L && !"-".equals(probe.tag) && !probe.tag.equals(savedTag)) {
                 return null;
             }
+            if (!savedRanged.equals(ranged ? "1" : "0")) {
+                // Saved from a server that honoured Range, resuming against one
+                // that does not (or the other way round): the offsets mean
+                // different things, so the partial cannot be reused.
+                return null;
+            }
+            long onDisk = partFile.isFile() ? partFile.length() : 0L;
             for (Segment segment : saved) {
                 long length = segment.length();
                 if (length > 0L && segment.done > length) {
@@ -531,6 +552,13 @@ public final class NativeDownloader {
                 }
                 if (segment.done < 0L) {
                     segment.done = 0L;
+                }
+                // The state lives with the job, not with the file, so the file
+                // can be gone or short: a resume over missing bytes would leave
+                // zeros in the middle of the result.
+                long needed = (length > 0L) ? segment.start + segment.done : segment.done;
+                if (onDisk < needed) {
+                    return null;
                 }
             }
             return saved;
