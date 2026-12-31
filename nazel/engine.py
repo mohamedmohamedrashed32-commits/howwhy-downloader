@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import android, config, cookies, downloads, formats, jobs, muxer, native, sites, storage, settings
+from . import android, config, cookies, formats, jobs, muxer, native, publish, sites, settings
 from .logs import log, log_exception
 from .transfer import (CancelRequested, PauseRequested, check_control,
                        detail as _detail, ensure_media, expired_url, pretty_name,
@@ -463,22 +463,14 @@ class Engine:
                                    job.get("title") or "")
             self._check_control(control)
             self.job_store.update(job_id, percent=95)
-            target = storage.publish(output, row["kind"])
-            try:
-                if control.get("cancel"):
-                    if config.IS_ANDROID:
-                        android.delete_content_uri(target.get("uri", ""))
-                    else:
-                        Path(target.get("path", "")).unlink(missing_ok=True)
-                    raise CancelRequested()
-            except CancelRequested:
-                raise
-            record = downloads.add(job.get("title") or "نازل", target, row["kind"])
+            target, record = publish.publish(
+                output, row["kind"], job.get("title") or "نازل",
+                cancel_check=lambda: bool(control.get("cancel")))
             self.job_store.update(job_id, state="done", percent=100,
                                   published_uri=record.get("uri", ""), error="")
             self._set_job_row(job, state="done", percent=100)
             shutil.rmtree(root, ignore_errors=True)
-            self.state.say("تم التحميل: " + str(target.get("location", target.get("display_name", "Downloads/Nazel"))))
+            self.state.say("تم التحميل: " + publish.location_of(target))
         except PauseRequested:
             self.job_store.update(job_id, state="paused", error="متوقف مؤقتًا")
             self._set_job_row(job, state="paused")
