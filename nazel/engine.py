@@ -10,18 +10,13 @@ from urllib.parse import urlsplit
 
 from . import android, config, cookies, downloads, formats, jobs, muxer, native, sites, storage, settings
 from .logs import log, log_exception
+from .transfer import (CancelRequested, PauseRequested, check_control,
+                       detail as _detail, ensure_media, expired_url, pretty_name,
+                       retryable, short as _short, sniff_container)
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
 media_log = logging.getLogger("nazel.yt_dlp")
-
-
-class PauseRequested(Exception):
-    pass
-
-
-class CancelRequested(Exception):
-    pass
 
 
 def extract_url(text):
@@ -51,48 +46,6 @@ def preload():
         import yt_dlp  # noqa: F401
     except Exception as error:
         log("yt-dlp failed to import: %r" % (error,))
-
-
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
-DETAIL_LIMIT = 170
-
-
-def _detail(error):
-    """The exception's own words, trimmed to something a screenshot can hold."""
-    text = ANSI.sub("", str(error or ""))
-    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    chosen = next((line for line in lines if line.upper().startswith("ERROR:")), lines[-1])
-    if chosen.upper().startswith("ERROR:"):
-        chosen = chosen[len("ERROR:"):].strip()
-    return chosen[:DETAIL_LIMIT]
-
-
-def _short(error):
-    """Arabic explanation plus the real cause; the raw trace stays in nazel.log.
-
-    The cause is kept on purpose: a screenshot of the row has to say what broke,
-    and a generic line hides exactly the thing that needs fixing.
-    """
-    detail = _detail(error)
-    raw = detail.lower()
-    hint = ""
-    if "429" in raw or "confirm you're not a bot" in raw or "sign in" in raw or "login" in raw:
-        hint = "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
-    elif any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns", "temporary failure")):
-        hint = "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
-    elif "no space left" in raw or "enospc" in raw:
-        hint = "مساحة الجهاز خلصت. امسح ملفات وحاول تاني."
-    elif "javascript runtime" in raw or "js runtime" in raw:
-        hint = "YouTube محتاج JavaScript runtime مش موجود في النسخة الحالية."
-    elif "unknown url" in raw or "android.net.uri" in raw or "illegalargumentexception" in raw:
-        hint = "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني."
-    if hint and detail:
-        return "%s (%s)" % (hint, detail)
-    if detail:
-        return "حصل خطأ: " + detail
-    return "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني."
 
 
 class Engine:
@@ -650,36 +603,12 @@ class Engine:
     def list_jobs(self):
         return self.job_store.list()
 
-    @staticmethod
-    def _check_control(control):
-        if control.get("cancel"):
-            raise CancelRequested()
-        if control.get("pause"):
-            raise PauseRequested()
-
-    @staticmethod
-    def _pretty_name(path, name):
-        """Give the finished file the name the user saw on the page."""
-        clean = re.sub(r'[\\/:*?"<>|]+', " ", str(name or "")).strip()[:90]
-        if not clean:
-            return path
-        target, number = path.with_name(clean + path.suffix), 2
-        while target.exists():
-            target = path.with_name("%s (%d)%s" % (clean, number, path.suffix))
-            number += 1
-        path.replace(target)
-        return target
-
-    @staticmethod
-    def _retryable(error):
-        """A cut transfer is worth one more attempt; a refusal is not."""
-        message = str(error).lower()
-        return any(token in message for token in (
-            "http error 403", "http error 404", "http error 416", "http error 429",
-            "incompleteread", "connection reset", "connection aborted",
-            "remote end closed", "timed out", "timeout", "unable to download",
-            "incomplete read", "eof occurred", "broken pipe",
-        ))
+    _check_control = staticmethod(check_control)
+    _pretty_name = staticmethod(pretty_name)
+    _retryable = staticmethod(retryable)
+    _expired_url = staticmethod(expired_url)
+    sniff_container = staticmethod(sniff_container)
+    _ensure_media = staticmethod(ensure_media)
 
     def _fetch(self, url, format_id, folder, suffix, job_id, low, high, control):
         """One transfer, with one repair attempt when it is worth it.
@@ -707,13 +636,6 @@ class Engine:
             if job_id:
                 self.job_store.update(job_id, phase="retrying")
             return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
-
-    @staticmethod
-    def _expired_url(error):
-        """True when the server refused the media URL itself, not the transfer."""
-        text = str(error).lower()
-        return any(token in text for token in
-                   ("http 403", "403:", "http 410", "410:", "forbidden", "expired"))
 
     def _refresh_stream(self, url, format_id, job_id=None):
         """Read the page again and keep the fresh URL for this format.
@@ -868,46 +790,3 @@ class Engine:
             # The bytes are on disk and valid, so keep the file.
             log("yt-dlp exited %s but left one file; keeping it" % code)
         return self._ensure_media(outputs[0])
-
-    @staticmethod
-    def sniff_container(head):
-        """Name the container from its first bytes; "" when it is not media."""
-        if len(head) >= 12 and head[4:8] == b"ftyp":
-            return ".mp4"
-        if head[:4] == b"\x1aE\xdf\xa3":
-            return ".webm"
-        if len(head) > 376 and head[0] == 0x47 and head[188] == 0x47:
-            return ".ts"
-        if head[:4] == b"OggS":
-            return ".ogg"
-        if head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
-            return ".mp3"
-        if head[:4] == b"fLaC":
-            return ".flac"
-        if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
-            return ".wav"
-        return ""
-
-    @classmethod
-    def _ensure_media(cls, path):
-        """Keep whatever the site served, under its real container name.
-
-        A stream that arrives as MPEG-TS or WebM is still a playable file, so it
-        is saved as-is instead of being refused; only a file that is not media
-        at all is rejected.
-        """
-        if path.stat().st_size < 1024:
-            raise OSError("الملف المستلم صغير جدًا ومش فيديو صالح")
-        with path.open("rb") as stream:
-            head = stream.read(65536)
-        detected = cls.sniff_container(head)
-        if not detected:
-            raise OSError("الملف المستلم مش فيديو أو صوت صالح")
-        suffix = path.suffix.lower()
-        if detected == ".mp4" and suffix in (".mp4", ".m4a", ".mov"):
-            return path
-        if suffix == detected:
-            return path
-        target = path.with_suffix(detected)
-        path.replace(target)
-        return target
