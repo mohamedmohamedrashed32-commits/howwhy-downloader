@@ -30,7 +30,8 @@ import java.util.List;
 public final class NativeDownloader {
 
     private static final int MAX_SEGMENTS = 4;
-    private static final long MIN_SEGMENT_BYTES = 1L << 20;
+    // aria2's own floor: a split below this is not worth a connection.
+    private static final long MIN_SEGMENT_BYTES = 8L << 20;
     private static final long CHECKPOINT_MS = 800L;
     private static final int TIMEOUT_MS = 20000;
     private static final int BUFFER_BYTES = 64 * 1024;
