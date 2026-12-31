@@ -37,7 +37,8 @@ public final class NativeDownloader {
     private static final int ATTEMPTS = 3;
     private static final String STATE_VERSION = "nazel-segments-1";
 
-    private volatile long downloaded = 0L;
+    private final java.util.concurrent.atomic.AtomicLong downloaded =
+            new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile long total = -1L;
     private volatile String error = "";
     private volatile boolean pauseRequested = false;
@@ -55,7 +56,7 @@ public final class NativeDownloader {
 
     /** Bytes on disk across every segment. */
     public long bytes() {
-        return downloaded;
+        return downloaded.get();
     }
 
     /** Total size in bytes, or -1 when the server did not say. */
@@ -128,7 +129,7 @@ public final class NativeDownloader {
             return false;
         }
         running = true;
-        downloaded = 0L;
+        downloaded.set(0L);
         total = -1L;
         error = "";
         pauseRequested = false;
@@ -329,7 +330,7 @@ public final class NativeDownloader {
                     }
                     file.write(buffer, 0, read);
                     segment.done += read;
-                    downloaded += read;
+                    downloaded.addAndGet(read);
                     long now = System.currentTimeMillis();
                     if (now - since >= CHECKPOINT_MS) {
                         saveState();
@@ -394,11 +395,11 @@ public final class NativeDownloader {
         for (Segment segment : segments) {
             sum += segment.done;
         }
-        downloaded = sum;
+        downloaded.set(sum);
     }
 
     private boolean finish() throws IOException {
-        if (total > 0L && downloaded < total) {
+        if (total > 0L && downloaded.get() < total) {
             error = "الملف مانزلش كامل";
             return false;
         }
