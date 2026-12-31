@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import android, config, cookies, formats, jobs, muxer, native, publish, sites, settings
+from . import android, config, cookies, extract, formats, jobs, muxer, native, publish, sites, settings
 from .logs import log, log_exception
 from .transfer import (CancelRequested, PauseRequested, check_control,
                        detail as _detail, ensure_media, expired_url, pretty_name,
@@ -100,20 +100,16 @@ class Engine:
             self.state._bump()
 
     def options(self, url, **extra):
-        opts = {
-            "noplaylist": True, "playlist_items": "1", "quiet": True,
-            "no_warnings": True, "noprogress": True, "no_color": True,
-            "logger": media_log, "plugin_dirs": [], "windowsfilenames": True,
-            # A phone link stalls: a two-second socket timeout with no retries
-            # turned an ordinary hiccup into a failed download.
-            "socket_timeout": 20, "retries": 3, "fragment_retries": 10,
-            "concurrent_fragment_downloads": 2, "continuedl": True,
-        }
-        if self.state.cookie_count and cookies.path().is_file():
-            opts["cookiefile"] = str(cookies.path())
-        opts.update(sites.ydl_options(url))
-        opts.update(extra)
-        return opts
+        return extract.options(self, url, **extra)
+
+    def _extract(self, url):
+        return extract.page(self, url)
+
+    def _extract_fallback(self, url):
+        return extract.fallback(self, url)
+
+    def _refresh_stream(self, url, format_id, job_id=None):
+        return extract.refresh(self, url, format_id, job_id)
 
     def _start(self, target, *args):
         def run():
@@ -156,57 +152,6 @@ class Engine:
                               scan_running=True, busy=True)
         self._start(self._scan, url, epoch)
         return True
-
-    def _extract(self, url):
-        """The site's info dict and the page's two lists.
-
-        A site module that knows how to read the page itself answers first; only
-        what it declines, or fails at, reaches yt-dlp.
-        """
-        quick = sites.extract(url)
-        if quick and quick.get("formats"):
-            info = {"id": quick.get("id") or "", "title": quick.get("title") or "",
-                    "formats": quick["formats"]}
-            for fmt in quick["formats"]:
-                if fmt.get("url") and formats.direct(fmt):
-                    self._plain[str(fmt["format_id"])] = {
-                        "url": fmt["url"], "headers": fmt.get("http_headers") or {},
-                        "id": info["id"], "ext": fmt.get("ext") or "mp4",
-                        "via": "native"}
-            duration = int(info.get("duration") or 0)
-            log("site module handled %s" % url)
-            return info, formats.build_rows(info["formats"], muxer.available(), duration)
-        import yt_dlp
-        with yt_dlp.YoutubeDL(self.options(url, skip_download=True)) as ydl:
-            info = ydl.extract_info(url, download=False)
-        entries = info.get("entries")
-        if entries is not None:
-            info = next((e for e in entries if e), {})
-        found = info.get("formats") or ([info] if info.get("url") else [])
-        for fmt in found:
-            if not fmt.get("format_id") or not fmt.get("url"):
-                continue
-            if not formats.direct(fmt):
-                continue
-            self._plain[str(fmt["format_id"])] = {
-                "url": fmt["url"], "headers": fmt.get("http_headers") or {},
-                "id": info.get("id") or "", "ext": fmt.get("ext") or "mp4",
-                "via": "native"}
-        duration = int(info.get("duration") or 0)
-        return info, formats.build_rows(found, muxer.available(), duration)
-
-    def _extract_fallback(self, url):
-        """Second extraction path; the module is imported only when it is used."""
-        from . import fallback
-        info = fallback.search(url)
-        for fmt in info.get("formats") or []:
-            self._direct[str(fmt["format_id"])] = {
-                "url": fmt["url"], "ext": fmt["ext"], "id": info.get("id") or "",
-                "headers": fmt.get("http_headers") or fallback.HEADERS,
-                "via": "fallback",
-            }
-        duration = int(info.get("duration") or 0)
-        return info, formats.build_rows(info.get("formats") or [], muxer.available(), duration)
 
     def _scan(self, url, epoch):
         started = time.monotonic()
@@ -628,26 +573,6 @@ class Engine:
             if job_id:
                 self.job_store.update(job_id, phase="retrying")
             return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
-
-    def _refresh_stream(self, url, format_id, job_id=None):
-        """Read the page again and keep the fresh URL for this format.
-
-        Returns False when the page no longer offers that format, which is a
-        real failure rather than something to retry.
-        """
-        try:
-            with self._extract_lock:
-                self._extract(url)
-        except Exception as error:
-            log_exception("re-extraction failed", error)
-            return False
-        stream = (self._plain.get(str(format_id)) or self._direct.get(str(format_id)))
-        if not stream:
-            log("re-extraction did not offer format %s any more" % format_id)
-            return False
-        if job_id:
-            self.job_store.update(job_id, stream=dict(stream), phase="downloading")
-        return True
 
     def _produce(self, url, row, root, job_id=None, control=None, name=""):
         if row["kind"] != "merge":
