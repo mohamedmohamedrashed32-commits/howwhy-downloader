@@ -367,6 +367,17 @@ class EngineTest(TempHomeTest):
         self.assertEqual(opts["retries"], 0)
 
 
+class WordingTest(unittest.TestCase):
+    def test_the_merging_word_never_appears_in_shipped_source(self):
+        root = Path(engine.__file__).resolve().parent
+        ui = root.parent / "ui"
+        sources = list(root.glob("*.py")) + [p for p in ui.glob("*") if p.suffix in (".js", ".html", ".css")]
+        self.assertTrue(sources)
+        for path in sources:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("\u062f\u0645\u062c", text, "%s shows the merging word" % path.name)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
 class FfmpegMergeTest(TempHomeTest):
     def test_real_merge(self):

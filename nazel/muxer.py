@@ -37,7 +37,7 @@ def merge(video, audio, output, control_check=None):
 def _mux_ffmpeg(video, audio, output, control_check=None):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise OSError("محتاج ffmpeg عشان يدمج الصوت مع الفيديو")
+        raise OSError("محتاج ffmpeg عشان يضم الصوت للفيديو")
     check = control_check or (lambda: None)
     process = subprocess.Popen(
         [ffmpeg, "-v", "error", "-y", "-i", str(video), "-i", str(audio),
@@ -50,7 +50,7 @@ def _mux_ffmpeg(video, audio, output, control_check=None):
             time.sleep(0.1)
         error = process.stderr.read() if process.stderr else ""
         if process.returncode != 0:
-            raise OSError("الدمج فشل: " + error.strip()[-120:])
+            raise OSError("تجهيز الملف فشل: " + error.strip()[-120:])
     except BaseException:
         if process.poll() is None:
             process.terminate()
@@ -68,7 +68,7 @@ def _track_index(extractor, mime):
     for index in range(extractor.getTrackCount()):
         if extractor.getTrackFormat(index).getString("mime") == mime:
             return index
-    raise OSError("الملف مفيهوش تراك متوافق للدمج")
+    raise OSError("الملف مفيهوش تراك صوت متوافق")
 
 
 def _mux_android(video, audio, output, control_check=None):
@@ -127,7 +127,7 @@ def _mux_android(video, audio, output, control_check=None):
             if flags & (Extractor.SAMPLE_FLAG_ENCRYPTED | Extractor.SAMPLE_FLAG_PARTIAL_FRAME):
                 raise OSError("الملف فيه عينات مش مدعومة")
             if size > MAX_SAMPLE_BYTES:
-                raise OSError("فيه عينة فيديو كبيرة جدا على الدمج")
+                raise OSError("فيه عينة فيديو كبيرة جدا، مش هينفع تجهيز الملف")
             if size > capacity:
                 capacity = min(MAX_SAMPLE_BYTES, 1 << (size - 1).bit_length())
                 buffer = ByteBuffer.allocateDirect(capacity)
@@ -144,7 +144,7 @@ def _mux_android(video, audio, output, control_check=None):
             if not extractor.advance():
                 active.pop(position)
         if not all(written.values()):
-            raise OSError("الدمج مطلعش صوت وفيديو")
+            raise OSError("الملف الناتج مطلعش صوت وفيديو")
         muxer.stop()
     finally:
         for item in opened + ([muxer] if muxer is not None else []):
