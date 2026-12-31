@@ -86,6 +86,14 @@ class Engine:
         self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
         self._reconcile_rows()
+        # Only jobs interrupted by process death are auto-resumed. A deliberate
+        # pause or a network failure remains paused until the user resumes it.
+        self._queue.extend(
+            job["id"] for job in self.job_store.list()
+            if job["state"] == "paused" and job.get("error") == jobs.INTERRUPTED_ERROR
+        )
+        if self._queue:
+            self._dispatch_locked()
 
     @property
     def scan_running(self):
@@ -347,7 +355,7 @@ class Engine:
             self._active.add(job_id)
             self.job_store.update(job_id, state="running", error="")
             queued_job = self.job_store.get(job_id)
-            self.state.set_row(queued_job["format_id"], state="active")
+            self._set_job_row(queued_job, state="active")
             thread = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
             self.worker = thread
             thread.start()
@@ -375,9 +383,28 @@ class Engine:
         if job.get("url") != self.state.url:
             return None
         row = self.state.find_row(job["format_id"])
-        if row is None:
+        if row is None or row.get("job_id") != job.get("id"):
             return None
         return row
+
+    def _set_job_row(self, job, **changes):
+        """Update a visible row only while it still belongs to this exact job."""
+        if job.get("url") != self.state.url:
+            return False
+        row = self.state.find_row(job["format_id"])
+        if row is None or row.get("job_id") != job.get("id"):
+            return False
+        self.state.set_row(job["format_id"], **changes)
+        return True
+
+    @staticmethod
+    def _is_transient_network_error(error):
+        """Network interruptions are resumable; permanent extraction errors are not."""
+        message = str(error).lower()
+        return any(token in message for token in (
+            "timed out", "timeout", "connection", "network", "dns",
+            "temporary failure", "name resolution", "unreachable", "broken pipe",
+        ))
 
     def _run_job(self, job_id):
         job = self.job_store.get(job_id)
@@ -406,23 +433,28 @@ class Engine:
             record = downloads.add(job.get("title") or "نازل", target, row["kind"])
             self.job_store.update(job_id, state="done", percent=100,
                                   published_uri=record.get("uri", ""), error="")
-            self.state.set_row(job["format_id"], state="done", percent=100)
+            self._set_job_row(job, state="done", percent=100)
             shutil.rmtree(root, ignore_errors=True)
             self.state.say("تم التحميل: " + str(target.get("location", target.get("display_name", "Downloads/Nazel"))))
         except PauseRequested:
             self.job_store.update(job_id, state="paused", error="متوقف مؤقتًا")
-            self.state.set_row(job["format_id"], state="paused")
+            self._set_job_row(job, state="paused")
             self.state.say("التحميل متوقف مؤقتًا")
         except CancelRequested:
             self.job_store.update(job_id, state="cancelled", percent=0, error="")
-            self.state.set_row(job["format_id"], state="cancelled", percent=0)
+            self._set_job_row(job, state="cancelled", percent=0)
             shutil.rmtree(Path(job["folder"]), ignore_errors=True)
             self.state.say("تم إلغاء التحميل")
         except Exception as error:
             log("download failed: %r" % (error,))
-            self.job_store.update(job_id, state="failed", error=_short(error))
-            self.state.set_row(job["format_id"], state="failed")
-            self.state.say("فشل التحميل: " + _short(error), bad=True)
+            if self._is_transient_network_error(error):
+                self.job_store.update(job_id, state="paused", speed=0, error=_short(error))
+                self._set_job_row(job, state="paused")
+                self.state.say("اتقطع الاتصال؛ التحميل محفوظ وتقدر تستكمله.", bad=True)
+            else:
+                self.job_store.update(job_id, state="failed", error=_short(error))
+                self._set_job_row(job, state="failed")
+                self.state.say("فشل التحميل: " + _short(error), bad=True)
         finally:
             android.release_wake_lock(lock)
             with self._lock:
@@ -449,7 +481,7 @@ class Engine:
             if job["state"] == "queued":
                 self._queue = [x for x in self._queue if x != job_id]
                 self.job_store.update(job_id, state="paused", speed=0)
-                self.state.set_row(job["format_id"], state="paused")
+                self._set_job_row(job, state="paused")
                 return True
             control = self._controls.get(job_id)
             if control is None:
@@ -471,7 +503,7 @@ class Engine:
             self._controls[job_id] = control
             self.job_store.update(job_id, state="queued", error="")
             self._queue.append(job_id)
-            self.state.set_row(job["format_id"], state="queued")
+            self._set_job_row(job, state="queued")
             self.state.update(busy=True, status="تمت إضافة التحميل للاستكمال")
             self._dispatch_locked()
             return True
@@ -489,12 +521,12 @@ class Engine:
             if job_id in self._queue:
                 self._queue.remove(job_id)
                 self.job_store.update(job_id, state="cancelled", percent=0)
-                self.state.set_row(job["format_id"], state="cancelled", percent=0)
+                self._set_job_row(job, state="cancelled", percent=0)
                 shutil.rmtree(Path(job["folder"]), ignore_errors=True)
                 return True
             if job["state"] == "paused":
                 self.job_store.update(job_id, state="cancelled", percent=0, error="")
-                self.state.set_row(job["format_id"], state="cancelled", percent=0)
+                self._set_job_row(job, state="cancelled", percent=0)
                 shutil.rmtree(Path(job["folder"]), ignore_errors=True)
                 return True
             control = self._controls.get(job_id)
@@ -514,7 +546,7 @@ class Engine:
                 job = self.job_store.get(job_id)
                 if job:
                     self.job_store.update(job_id, state="cancelled", percent=0)
-                    self.state.set_row(job["format_id"], state="cancelled", percent=0)
+                    self._set_job_row(job, state="cancelled", percent=0)
                     shutil.rmtree(Path(job["folder"]), ignore_errors=True)
             self._queue.clear()
             for job_id in list(self._active):
@@ -595,7 +627,7 @@ class Engine:
                     self.job_store.update(job_id, percent=int(best[0]),
                                           bytes=downloaded, speed=int(sample["speed"]))
                     job = self.job_store.get(job_id)
-                    self.state.set_row(job["format_id"], percent=int(best[0]))
+                    self._set_job_row(job, percent=int(best[0]))
                     with self._lock:
                         self.state.update(progress=self._aggregate_locked())
                 else:

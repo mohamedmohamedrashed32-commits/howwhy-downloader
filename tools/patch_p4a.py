@@ -88,6 +88,13 @@ def main(argv):
             }
             setContentView(mLayout);
 
+            // First frame is the app's own shell, drawn from the APK before
+            // Python is ready; Python replaces it as soon as the service answers.
+            if (mWebView != null) {
+                mWebView.getSettings().setAllowFileAccess(true);
+                mWebView.loadUrl("file:///android_asset/nazel_boot.html");
+            }
+
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -278,7 +285,7 @@ def main(argv):
     print("patched manifest: share target and notification cancel receiver")
 
     text = activity.read_text()
-    for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'"):
+    for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'", "android_asset/nazel_boot.html"):
         if marker not in text:
             raise SystemExit("patch marker missing after patching: " + marker)
     validate_java(text, str(activity))

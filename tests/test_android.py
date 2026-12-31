@@ -189,6 +189,9 @@ class PackagingTest(TempHomeTest):
         self.assertIn("icon.filename", spec)
         self.assertTrue((ROOT / "assets/presplash.png").is_file())
         self.assertIn("android.add_src = android_src", spec)
+        # the first frame comes from the APK itself, before Python is ready
+        self.assertIn("android.add_assets = assets/boot.html:nazel_boot.html", spec)
+        self.assertTrue((ROOT / "assets/boot.html").is_file())
         extensions = spec.split("source.include_exts = ")[1].split("\n")[0].split(",")
         # regression: without pem, certifi has no CA file and every HTTPS scan fails
         for needed in ("py", "html", "css", "js", "ttf", "pem", "png"):

@@ -8,6 +8,7 @@ from . import files
 
 STORE_FILE = "jobs.json"
 STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
+INTERRUPTED_ERROR = "اتوقف التطبيق؛ تقدر تكمل التحميل."
 FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder",
           "state", "bytes", "percent", "speed", "error", "published_uri",
           "created_at", "updated_at", "phase")
@@ -41,7 +42,7 @@ class JobStore:
                 # A process death cannot leave a live worker. Keep its partials.
                 if job["state"] == "running":
                     job["state"] = "paused"
-                    job["error"] = "اتوقف التطبيق؛ تقدر تكمل التحميل."
+                    job["error"] = INTERRUPTED_ERROR
                 self._jobs[job["id"]] = job
             self._write_locked()
 

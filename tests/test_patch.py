@@ -54,6 +54,7 @@ class PythonActivity {
             self.assertIn("onNewIntent", activity)
             self.assertIn("history.back()", activity)
             self.assertIn("fetch('/api/state'", activity)
+            self.assertIn("android_asset/nazel_boot.html", activity)
             self.assertIn("@style/NazelTheme", manifest)
             self.assertIn("com.nazel.downloader.ShareActivity", manifest)
             self.assertIn("@style/NazelShareTheme", manifest)

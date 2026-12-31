@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import FakeYtDlp, TempHomeTest, YT_FORMATS
-from nazel import config, engine, muxer, storage, settings
+from nazel import config, engine, jobs, muxer, storage, settings
 from nazel.state import State
 
 URL = "https://example.com/v"
@@ -99,14 +99,77 @@ class EngineTest(TempHomeTest):
         self.assertIn("speed", job)
         self.assertNotIn("دمج", state.status)
 
-    def test_download_failure_frees_the_app(self):
+    def test_a_network_drop_pauses_the_job_and_keeps_its_partial(self):
         state = self.scanned()
         self.ytdlp.error = "network down"
         self.engine.download("18")
         self.wait_idle(self.engine)
-        self.assertEqual(state.find_row("18")["state"], "failed")
+        job = self.engine.list_jobs()[-1]
+        self.assertEqual(job["state"], "paused", "a dropped connection is resumable, not a failure")
+        self.assertIn("مشكلة في الاتصال بالإنترنت", job["error"])
+        self.assertEqual(state.find_row("18")["state"], "paused")
         self.assertFalse(state.busy)
-        self.assertIn("مشكلة في الاتصال بالإنترنت", state.status)
+        self.assertIn("اتقطع الاتصال", state.status)
+        self.assertTrue(Path(job["folder"]).is_dir(), "the partial folder must survive")
+
+    def test_a_permanent_error_still_fails(self):
+        state = self.scanned()
+        self.ytdlp.error = "HTTP Error 404: Not Found"
+        self.engine.download("18")
+        self.wait_idle(self.engine)
+        job = self.engine.list_jobs()[-1]
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(state.find_row("18")["state"], "failed")
+        self.assertIn("فشل التحميل", state.status)
+
+    def test_row_updates_are_tied_to_the_job_identity(self):
+        self.make()
+        self.engine.state.url = URL
+        self.engine.state.rows = [{"id": "18", "label": "v", "meta": "mp4",
+                                   "state": "idle", "percent": 0, "kind": "video",
+                                   "job_id": "another-job"}]
+        job = self.engine.job_store.create(URL, {"id": "18", "kind": "video"},
+                                           self.home / "app" / "jobs" / "x")
+        self.assertFalse(self.engine._set_job_row(job, state="done", percent=100),
+                         "a row owned by another job must not be painted")
+        self.assertEqual(self.engine.state.find_row("18")["state"], "idle")
+        self.engine.state.set_row("18", job_id=job["id"])
+        self.assertTrue(self.engine._set_job_row(job, state="done", percent=100))
+        self.assertEqual(self.engine.state.find_row("18")["state"], "done")
+        self.engine.state.url = "https://example.com/other"
+        self.assertFalse(self.engine._set_job_row(job, state="failed"),
+                         "a job from another link must not paint this page")
+
+    def test_interrupted_jobs_resume_but_user_paused_ones_do_not(self):
+        self.ytdlp = FakeYtDlp().install(self)
+        with mock.patch.object(muxer, "available", return_value=True):
+            first = engine.Engine(State())
+            interrupted = first.job_store.create(
+                URL, {"id": "18", "kind": "video"}, self.home / "app" / "jobs" / "a")
+            first.job_store.update(interrupted["id"], state="running")
+            user_paused = first.job_store.create(
+                URL, {"id": "140", "kind": "audio"}, self.home / "app" / "jobs" / "b")
+            first.job_store.update(user_paused["id"], state="paused", error="متوقف مؤقتًا")
+            # A new app process builds a new engine; the job that died mid-flight
+            # carries the interruption marker and comes back by itself.
+            second = engine.Engine(State())
+        self.assertEqual(second.job_store.get(user_paused["id"])["state"], "paused")
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if second.job_store.get(interrupted["id"])["state"] in ("done", "failed"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(second.job_store.get(interrupted["id"])["state"], "done")
+        self.assertEqual(second.job_store.get(user_paused["id"])["state"], "paused",
+                         "a pause the user asked for must never resume on its own")
+
+    def test_a_job_that_died_mid_flight_is_marked_interrupted(self):
+        store = jobs.JobStore()
+        job = store.create(URL, {"id": "18", "kind": "video"}, self.home / "app" / "jobs" / "c")
+        store.update(job["id"], state="running")
+        reloaded = jobs.JobStore()
+        self.assertEqual(reloaded.get(job["id"])["state"], "paused")
+        self.assertEqual(reloaded.get(job["id"])["error"], jobs.INTERRUPTED_ERROR)
 
     def test_unknown_row(self):
         self.assertFalse(self.make().download("0"))

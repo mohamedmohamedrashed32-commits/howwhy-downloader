@@ -22,4 +22,6 @@ android.minapi = 30
 android.archs = arm64-v8a
 android.res_xml = network_security_config.xml
 android.add_src = android_src
+# Shown by the activity before Python is ready, so the first frame is the app.
+android.add_assets = assets/boot.html:nazel_boot.html
 android.allow_backup = False
