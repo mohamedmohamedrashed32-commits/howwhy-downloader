@@ -13,6 +13,7 @@ from .state import State
 
 PORT_FILE = "port.txt"
 SERVICE_WAIT_SECONDS = 6.0
+SECOND_WAIT_SECONDS = 10.0
 WARMUP_DELAY_SECONDS = 10.0
 
 COMMAND_PREFIX = "notification-command"
@@ -150,6 +151,15 @@ def run_activity():
             files.write_private("pending-screen.txt", launch_screen)
         if started:
             port = wait_for_service()
+            if not port:
+                # Started but slow: wait once more. Serving from the activity
+                # while the service is still coming up would give two engines
+                # and two queues over one jobs.json.
+                port = wait_for_service(SECOND_WAIT_SECONDS)
+            if not port:
+                log("service started but never answered; not serving a second engine")
+                android.show_error("الخدمة مااشتغلتش. اقفل التطبيق وافتحه تاني.")
+                _sleep_forever()
         if not port:
             log("no background service; serving from the activity")
     if not port:
