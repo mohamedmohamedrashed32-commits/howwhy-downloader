@@ -139,6 +139,13 @@ public final class NativeDownloader {
             if (saved != null) {
                 segments.addAll(saved);
             } else {
+                // Nothing on disk can be trusted: a different size, a different
+                // ETag or a different URL. Drop the partial instead of leaving
+                // its tail behind for the new segments to write over.
+                if (partFile.exists() && !partFile.delete()) {
+                    error = "مقدرتش أمسح الملف الناقص";
+                    return false;
+                }
                 plan(probe.ranged);
             }
             preparePart();
