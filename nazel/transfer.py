@@ -95,7 +95,7 @@ def expired_url(error):
     """True when the server refused the media URL itself, not the transfer."""
     text = str(error).lower()
     return any(token in text for token in
-               ("http 403", "403:", "http 410", "410:", "forbidden", "expired"))
+               ("403", "410", "forbidden", "expired", "unavailable for legal reasons"))
 
 
 def sniff_container(head):
