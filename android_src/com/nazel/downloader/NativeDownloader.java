@@ -35,7 +35,8 @@ public final class NativeDownloader {
     private static final int TIMEOUT_MS = 20000;
     private static final int BUFFER_BYTES = 64 * 1024;
     private static final int ATTEMPTS = 3;
-    private static final String STATE_VERSION = "nazel-segments-1";
+    private static final String STATE_VERSION = "nazel-segments-2";
+    private static final String OLD_STATE_VERSION = "nazel-segments-1";
 
     private final java.util.concurrent.atomic.AtomicLong downloaded =
             new java.util.concurrent.atomic.AtomicLong(0L);
@@ -506,7 +507,8 @@ public final class NativeDownloader {
         try {
             reader = new BufferedReader(new FileReader(stateFile));
             String version = reader.readLine();
-            if (!STATE_VERSION.equals(version)) {
+            boolean migrated = OLD_STATE_VERSION.equals(version);
+            if (!STATE_VERSION.equals(version) && !migrated) {
                 return null;
             }
             String savedUrl = "";
@@ -544,7 +546,10 @@ public final class NativeDownloader {
             if (probe.total > 0L && !"-".equals(probe.tag) && !probe.tag.equals(savedTag)) {
                 return null;
             }
-            if (!savedRanged.equals(ranged ? "1" : "0")) {
+            if (migrated && !canMigrate(saved, probe)) {
+                return null;
+            }
+            if (!migrated && !savedRanged.equals(ranged ? "1" : "0")) {
                 // Saved from a server that honoured Range, resuming against one
                 // that does not (or the other way round): the offsets mean
                 // different things, so the partial cannot be reused.
@@ -579,6 +584,25 @@ public final class NativeDownloader {
                 }
             }
         }
+    }
+
+    /**
+     * A state written before the format recorded `ranged` is usable only when
+     * this run is ranged and the saved plan covers the whole file without a gap;
+     * anything else is unknown, not a match.
+     */
+    private static boolean canMigrate(List<Segment> saved, Probe probe) {
+        if (!probe.ranged || probe.total <= 0L || saved.isEmpty()) {
+            return false;
+        }
+        long cursor = 0L;
+        for (Segment segment : saved) {
+            if (segment.start != cursor || segment.end < segment.start) {
+                return false;
+            }
+            cursor = segment.end + 1L;
+        }
+        return cursor == probe.total;
     }
 
     private static long parseLong(String text, long fallback) {
