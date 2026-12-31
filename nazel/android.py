@@ -640,3 +640,22 @@ def play_media(uri, mime="*/*", title=""):
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     _context.startActivity(intent)
     return True
+
+
+def js_runtime_path():
+    """The bundled QuickJS binary, or "" when this build did not carry one.
+
+    yt-dlp runs its challenge solver in an external process; inside the APK the
+    only executable place is the native library directory, so the binary ships as
+    libqjs.so and is run from there.
+    """
+    if _context is None:
+        return ""
+    try:
+        folder = str(_context.getApplicationInfo().nativeLibraryDir)
+    except Exception as error:
+        log("native library dir unavailable: %r" % (error,))
+        return ""
+    import os
+    path = os.path.join(folder, "libqjs.so")
+    return path if os.path.isfile(path) else ""

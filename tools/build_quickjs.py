@@ -1,0 +1,82 @@
+"""Build QuickJS for arm64-v8a, for yt-dlp's EJS challenge solver.
+
+Optional by design: yt-dlp's own path stays the default, so a failure here must
+never fail the build. Prints what it did and the binary's size, and exits 0 even
+when it cannot build, so the caller can decide.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+VERSION = "2025-09-13"
+URL = "https://bellard.org/quickjs/quickjs-%s.tar.xz" % VERSION
+OUT = Path("libs") / "arm64-v8a" / "libqjs.so"
+API = "24"
+
+
+def ndk_root():
+    for key in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "NDK_HOME"):
+        value = os.environ.get(key)
+        if value and Path(value).is_dir():
+            return Path(value)
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
+    ndk_dir = Path(sdk) / "ndk" if sdk else None
+    if ndk_dir and ndk_dir.is_dir():
+        candidates = sorted(ndk_dir.iterdir())
+        if candidates:
+            return candidates[-1]
+    return None
+
+
+def main():
+    root = ndk_root()
+    if root is None:
+        print("quickjs: no NDK found, skipping (yt-dlp keeps its own path)")
+        return 0
+    toolchain = root / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
+    cc = toolchain / "aarch64-linux-android%s-clang" % API
+    if not cc.is_file():
+        print("quickjs: no arm64 clang at %s, skipping" % cc)
+        return 0
+    work = Path(tempfile.mkdtemp(prefix="quickjs-"))
+    try:
+        archive = work / "quickjs.tar.xz"
+        print("quickjs: downloading %s" % URL)
+        urllib.request.urlretrieve(URL, archive)
+        with tarfile.open(archive) as tar:
+            tar.extractall(work)
+        source = next(work.glob("quickjs-*"))
+        build = work / "build"
+        build.mkdir()
+        sources = [str(p) for p in source.glob("*.c")]
+        command = [str(cc), "-O2", "-D_GNU_SOURCE", "-DCONFIG_BIGNUM", "-lm",
+                   "-o", str(build / "qjs")] + sources
+        print("quickjs: compiling %d sources" % len(sources))
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            print("quickjs: compile failed, skipping\n%s" % result.stderr[-1500:])
+            return 0
+        binary = build / "qjs"
+        strip = toolchain / "llvm-strip"
+        if strip.is_file():
+            subprocess.run([str(strip), "--strip-all", str(binary)], check=False)
+        OUT.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(binary, OUT)
+        os.chmod(OUT, 0o755)
+        size = OUT.stat().st_size
+        print("quickjs: built %s, %d bytes (%.2f MiB)" % (OUT, size, size / (1024 * 1024)))
+        return 0
+    except Exception as error:
+        print("quickjs: skipped (%s: %s)" % (type(error).__name__, error))
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

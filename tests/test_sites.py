@@ -92,3 +92,32 @@ class NoYtDlpTest(TempHomeTest):
             self.assertTrue(subject.download("reddit-720p"))
             self.wait_idle(subject)
             self.assertEqual(subject.state.find_row("reddit-720p")["state"], "done")
+
+
+class JsRuntimeTest(unittest.TestCase):
+    """The JS runtime is optional; nothing on the YouTube path may depend on it."""
+
+    def test_without_a_runtime_the_options_carry_no_runtime(self):
+        from nazel import extract
+        with mock.patch.object(extract, "js_runtime", return_value=""):
+            opts = extract.options(mock.Mock(), "https://www.youtube.com/watch?v=x")
+        self.assertNotIn("js_runtimes", opts)
+
+    def test_with_a_runtime_the_options_point_at_it(self):
+        from nazel import extract
+        with mock.patch.object(extract, "js_runtime", return_value="/data/lib/libqjs.so"):
+            opts = extract.options(mock.Mock(), "https://www.youtube.com/watch?v=x")
+        self.assertEqual(opts["js_runtimes"], "quickjs:/data/lib/libqjs.so")
+
+    def test_the_runtime_is_only_used_on_android(self):
+        from nazel import android, config, extract
+        with mock.patch.object(config, "IS_ANDROID", False), \
+                mock.patch.object(android, "js_runtime_path",
+                                  side_effect=AssertionError("looked up off the phone")):
+            self.assertEqual(extract.js_runtime(), "")
+
+    def test_a_missing_binary_reports_nothing(self):
+        from nazel import android, config, extract
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "js_runtime_path", return_value=""):
+            self.assertEqual(extract.js_runtime(), "")

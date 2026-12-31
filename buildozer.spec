@@ -12,7 +12,7 @@ icon.filename = %(source.dir)s/assets/presplash.png
 # what actually allows both, with portrait as the default.
 orientation = portrait
 android.manifest.orientation = user
-requirements = python3,sqlite3,android,pyjnius
+requirements = python3,sqlite3,android,pyjnius,yt-dlp-ejs
 p4a.bootstrap = webview
 p4a.port = 5391
 # The service owns the local server and the download engine, so a download keeps

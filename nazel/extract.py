@@ -13,6 +13,26 @@ from .logs import log, log_exception
 
 media_log = logging.getLogger("nazel.yt_dlp")
 
+_RUNTIME_LOGGED = [False]
+
+
+def js_runtime():
+    """The bundled JS runtime for YouTube's challenges, or "".
+
+    Nothing about the YouTube path depends on this: when it is absent, refused or
+    too slow, yt-dlp runs exactly as it does today, and the log says which path
+    was taken.
+    """
+    from . import android, config
+    if not config.IS_ANDROID:
+        return ""
+    try:
+        return android.js_runtime_path()
+    except Exception as error:
+        log("js runtime lookup failed: %r" % (error,))
+        return ""
+
+
 def options(engine, url, **extra):
     opts = {
         "noplaylist": True, "playlist_items": "1", "quiet": True,
@@ -25,6 +45,12 @@ def options(engine, url, **extra):
     }
     if engine.state.cookie_count and cookies.path().is_file():
         opts["cookiefile"] = str(cookies.path())
+    runtime = js_runtime()
+    if runtime:
+        opts["js_runtimes"] = "quickjs:" + runtime
+    if not _RUNTIME_LOGGED[0]:
+        _RUNTIME_LOGGED[0] = True
+        log("js runtime: %s" % (("quickjs:" + runtime) if runtime else "none, yt-dlp default path"))
     opts.update(sites.ydl_options(url))
     opts.update(extra)
     return opts
