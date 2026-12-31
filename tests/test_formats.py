@@ -57,6 +57,24 @@ class BuildRows(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["id"], rows[0]["kind"]), ("ig1", "video"))
 
+    def test_near_duplicates_are_merged_and_the_list_is_capped(self):
+        formats = [
+            {"format_id": "v%d" % height, "ext": "mp4", "vcodec": "avc1.4d401f",
+             "acodec": "mp4a.40.2", "height": height, "filesize": 1000 * height}
+            for height in (2160, 1440, 1080, 720, 720, 480, 360, 240, 180, 144, 120)
+        ]
+        formats.append({"format_id": "a1", "ext": "m4a", "vcodec": "none",
+                        "acodec": "mp4a.40.2", "abr": 128, "filesize": 1000})
+        rows = build_rows(formats, False)
+        video = [r for r in rows if r["kind"] != "audio"]
+        audio = [r for r in rows if r["kind"] == "audio"]
+        self.assertEqual(len(video), 8, "the video list is capped")
+        self.assertEqual(len(audio), 1)
+        self.assertEqual([r["height"] for r in video].count(720), 1, "a duplicate quality is dropped")
+        self.assertTrue(video[0]["recommended"], "the best balance comes first")
+        self.assertEqual(video[0]["height"], 1080)
+        self.assertEqual([r["height"] for r in video[1:]], sorted([r["height"] for r in video[1:]], reverse=True))
+
     def test_human_size(self):
         self.assertEqual(human_size(0), "الحجم غير معروف")
         self.assertEqual(human_size(2048), "2.0 ك.بايت")

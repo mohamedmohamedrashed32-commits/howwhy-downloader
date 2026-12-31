@@ -5,13 +5,14 @@ server in Host and carry the session cookie. /boot alone trades the token for
 the cookie; the page's JavaScript never sees either.
 """
 import json
+import re
 import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, cookies, downloads, android, settings
+from . import config, cookies, downloads, android, media, settings
 from .logs import log
 
 MAX_BODY = 1024 * 1024
@@ -138,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"jobs": state_engine_jobs(self.server.engine)})
         if url.path == "/api/settings":
             return self._json(settings.get())
+        if url.path == "/api/media":
+            return self._stream_media(query.get("id", [""])[0])
         if url.path == "/api/downloads":
             records = downloads.list_downloads()
             for record in records:
@@ -164,6 +167,53 @@ class Handler(BaseHTTPRequestHandler):
             log("asset missing: %r" % (error,))
             return self._send(500, "asset missing")
         return self._send(200, data, asset[1])
+
+    def _stream_media(self, download_id):
+        """Range-aware stream of one published file for the page's player."""
+        record = downloads.get(str(download_id))
+        if record is None:
+            return self._send(404, "not found")
+        try:
+            stream, size = media.open_stream(record)
+        except OSError as error:
+            log("media open failed: %r" % (error,))
+            return self._send(404, "not found")
+        try:
+            start, end, partial = 0, size - 1, False
+            match = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+            if match and (match.group(1) or match.group(2)):
+                first, last = match.group(1), match.group(2)
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                else:
+                    start = max(0, size - int(last))
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                partial = True
+            length = max(0, end - start + 1)
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", record.get("mime") or "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if partial:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            stream.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = stream.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+        finally:
+            stream.close()
 
     def _body(self):
         """The JSON object posted by the page, or None when it is not one."""
@@ -270,6 +320,10 @@ class Handler(BaseHTTPRequestHandler):
             record = downloads.get(str(payload.get("id", "")))
             if record is None:
                 return self._json({"deleted": False, "error": "الملف مش موجود في السجل"})
+            if payload.get("keep_file"):
+                downloads.remove(record["id"])
+                log("downloads delete: record only")
+                return self._json({"deleted": True, "kept_file": True})
             try:
                 if config.IS_ANDROID:
                     android.delete_content_uri(record["uri"])

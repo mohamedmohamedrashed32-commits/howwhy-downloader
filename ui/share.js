@@ -110,7 +110,7 @@
       var vh = document.createElement('h3');
       vh.textContent = 'فيديو';
       body.appendChild(vh);
-      session.video.forEach(function (row, index) { body.appendChild(card(row, index === 0, longVideo)); });
+      session.video.forEach(function (row, index) { body.appendChild(card(row, !!row.recommended || index === 0, longVideo)); });
     }
     if (session.audio && session.audio.length) {
       var ah = document.createElement('h3');

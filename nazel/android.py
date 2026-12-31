@@ -543,6 +543,17 @@ def open_content_uri(uri, mime="*/*"):
     _context.startActivity(intent)
 
 
+def open_download_stream(uri):
+    """A readable descriptor for a published MediaStore file."""
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Uri = _autoclass("android.net.Uri")
+    descriptor = _context.getContentResolver().openFileDescriptor(Uri.parse(str(uri)), "r")
+    if descriptor is None:
+        raise OSError("مش قادر أفتح الملف")
+    return int(descriptor.detachFd())
+
+
 def content_uri_exists(uri):
     if _context is None:
         return False

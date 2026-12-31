@@ -13,7 +13,10 @@ class StateTest(TempHomeTest):
         snap = state.snapshot()
         self.assertEqual([r["id"] for r in snap["video"]], ["137", "18"])
         self.assertEqual([r["id"] for r in snap["audio"]], ["140"])
-        self.assertEqual(set(snap["video"][0]), {"id", "label", "meta", "state", "percent"})
+        self.assertEqual(set(snap["video"][0]),
+                         {"id", "label", "meta", "state", "percent", "recommended"})
+        self.assertTrue(snap["video"][0]["recommended"])
+        self.assertFalse(snap["video"][1]["recommended"])
 
     def test_only_one_job(self):
         state = State()

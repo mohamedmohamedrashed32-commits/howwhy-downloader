@@ -115,7 +115,7 @@
     item.style.setProperty('--progress', (row.state === 'active' || row.state === 'paused' ?
       Math.max(0, Math.min(100, row.percent)) : 0) + '%');
     setText(item.querySelector('.title'), row.label);
-    setText(item.querySelector('.meta'), row.meta);
+    setText(item.querySelector('.meta'), row.recommended ? row.meta + ' · الأنسب' : row.meta);
     var go = item.querySelector('.go');
     setText(go, look[1]);
     go.className = look[0];
@@ -315,14 +315,70 @@
         }
         var hasUri = !!record.uri || !!record.path;
         var open = element('button', '', actions); open.textContent = 'فتح'; open.disabled = !!record.missing || !hasUri;
-        action(open, '/api/downloads/open', 'تم فتح الملف.');
+        open.addEventListener('click', function () { openPlayer(record); });
         var share = element('button', '', actions); share.textContent = 'مشاركة'; share.disabled = !!record.missing || !hasUri;
         action(share, '/api/downloads/share', 'قائمة المشاركة مفتوحة.');
         var remove = element('button', 'delete', actions); remove.textContent = 'حذف'; remove.disabled = !!record.missing || !hasUri;
-        action(remove, '/api/downloads/delete', 'تم حذف الملف.');
+        var confirmRow = element('div', 'confirm-row hidden', item);
+        var keepLabel = document.createElement('label');
+        var keepBox = document.createElement('input'); keepBox.type = 'checkbox'; keepBox.checked = true;
+        keepLabel.appendChild(keepBox);
+        keepLabel.appendChild(document.createTextNode(' امسح الملف من الجهاز كمان'));
+        confirmRow.appendChild(keepLabel);
+        var armed = false;
+        function disarm() { armed = false; remove.textContent = 'حذف'; confirmRow.classList.add('hidden'); }
+        remove.addEventListener('click', function () {
+          if (!armed) {
+            armed = true;
+            remove.textContent = 'متأكد؟';
+            confirmRow.classList.remove('hidden');
+            window.setTimeout(function () { if (armed) { disarm(); } }, 8000);
+            return;
+          }
+          remove.disabled = true;
+          post('/api/downloads/delete', {id: record.id, keep_file: !keepBox.checked}).then(function (result) {
+            remove.disabled = false;
+            disarm();
+            var message = result.deleted
+              ? (keepBox.checked ? 'تم حذف الملف وسجله.' : 'تم حذف السجل، والملف سايب على الجهاز.')
+              : (result.error || 'الحذف ماكملش.');
+            refreshDownloads().then(function () { setText($('downloads-feedback'), message); });
+          });
+        });
       });
     }).catch(function () { setText($('count-downloads'), '—'); });
   }
+
+  var playerRecord = null;
+
+  function openPlayer(record) {
+    playerRecord = record;
+    setText($('player-title'), record.file_name || record.title || 'ملف');
+    setText($('player-meta'), formatSize(record.size));
+    setText($('player-feedback'), '');
+    var video = $('player');
+    video.src = '/api/media?id=' + encodeURIComponent(record.id);
+    showScreen('player', true);
+    var started = video.play();
+    if (started && started.catch) { started.catch(function () {}); }
+  }
+
+  function openExternal() {
+    if (!playerRecord) { return; }
+    post('/api/downloads/open', {id: playerRecord.id}).then(function (result) {
+      if (!result.opened && !result.shared) {
+        setText($('player-feedback'), result.error || 'مقدرتش أفتح الملف بمشغل خارجي.');
+      }
+    });
+  }
+
+  $('player-back').addEventListener('click', function () { history.back(); });
+  $('player-external').addEventListener('click', openExternal);
+  $('player').addEventListener('error', function () {
+    if (!playerRecord) { return; }
+    setText($('player-feedback'), 'المشغل الداخلي مش قادر يفتح الملف ده. بيفتحه بمشغل خارجي...');
+    openExternal();
+  });
 
   function refreshAll() {
     return refreshJobs(serverUrl).then(function () {
@@ -344,9 +400,9 @@
   }
 
   function showScreen(name, push) {
-    if (['download','downloads','settings'].indexOf(name) < 0) { name = 'download'; }
+    if (['download','downloads','settings','player'].indexOf(name) < 0) { name = 'download'; }
     currentScreen = name;
-    ['download','downloads','settings'].forEach(function (screen) {
+    ['download','downloads','settings','player'].forEach(function (screen) {
       $('screen-' + screen).classList.toggle('active', screen === name);
     });
     Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {

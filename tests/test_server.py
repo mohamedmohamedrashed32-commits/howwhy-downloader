@@ -99,6 +99,37 @@ class ServerTest(TempHomeTest):
         self.assertIsNone(downloads.get(record["id"]))
 
 
+    def test_media_endpoint_streams_ranges_for_the_in_app_player(self):
+        target = self.home / "clip.mp4"
+        payload = bytes(range(256)) * 40
+        target.write_bytes(payload)
+        record = downloads.add("Clip", {"uri": target.as_uri(), "path": str(target),
+                                        "display_name": target.name, "size": len(payload),
+                                        "mime": "video/mp4"}, "video")
+        with self.open("/api/media?id=" + record["id"]) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Accept-Ranges"], "bytes")
+            self.assertEqual(response.headers["Content-Type"], "video/mp4")
+            self.assertEqual(response.read(), payload)
+        with self.open("/api/media?id=" + record["id"], headers={"Range": "bytes=100-199"}) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers["Content-Range"], "bytes 100-199/%d" % len(payload))
+            self.assertEqual(response.read(), payload[100:200])
+        self.assert_status(403, "/api/media?id=" + record["id"], cookie=False)
+        self.assert_status(404, "/api/media?id=missing")
+
+    def test_delete_can_keep_the_file_on_the_device(self):
+        target = self.home / "keep.mp4"
+        target.write_bytes(b"movie")
+        record = downloads.add("Keep clip", {"uri": target.as_uri(), "path": str(target),
+                                             "display_name": target.name, "size": 5,
+                                             "mime": "video/mp4"}, "video")
+        result = self.post("/api/downloads/delete", {"id": record["id"], "keep_file": True})
+        self.assertTrue(result["deleted"])
+        self.assertTrue(result["kept_file"])
+        self.assertTrue(target.exists(), "the file stays when the option is off")
+        self.assertIsNone(downloads.get(record["id"]))
+
     def test_job_routes_and_job_listing_require_the_session_cookie(self):
         self.assertEqual(json.load(self.open("/api/jobs"))["jobs"], [])
         for path in ("/api/jobs",):

@@ -50,6 +50,18 @@
     </section>
   </section>
 
+  <section id="screen-player" class="screen" aria-label="المشاهدة">
+    <section class="glass format-card player-card">
+      <div class="player-head">
+        <button id="player-back" class="player-back" aria-label="رجوع">→</button>
+        <div class="grow"><h2 id="player-title">المشاهدة</h2><small id="player-meta"></small></div>
+        <button id="player-external" class="secondary small">فتح خارجي</button>
+      </div>
+      <video id="player" controls playsinline preload="metadata"></video>
+      <div id="player-feedback" class="feedback" aria-live="polite"></div>
+    </section>
+  </section>
+
   <section id="screen-settings" class="screen" aria-label="الإعدادات">
     <section id="cookies-card" class="glass cookies-card">
       <div class="settings-heading"><span class="cookie-symbol">◈</span><div><h2>كوكيز YouTube</h2><small id="cookie-status"></small></div></div>

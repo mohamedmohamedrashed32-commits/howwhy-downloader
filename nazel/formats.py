@@ -85,6 +85,31 @@ def _classify(fmt, merge_audio):
     return _row(fmt, "video", label, size), ext == "mp4"
 
 
+MAX_VIDEO_ROWS = 8
+MAX_AUDIO_ROWS = 4
+SWEET_SPOT_HEIGHT = 1080
+
+
+def _dedupe(rows):
+    """Drop near-duplicates, keeping the biggest file of each real quality."""
+    seen, kept = set(), []
+    for row in rows:
+        key = (row.get("height") or 0, row["meta"].split("·")[0].strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(row)
+    return kept
+
+
+def _recommended(rows):
+    """The best balance: closest to 1080p, the higher one on a tie."""
+    if not rows:
+        return None
+    return max(rows, key=lambda r: (-abs((r.get("height") or 0) - SWEET_SPOT_HEIGHT),
+                                    r.get("height") or 0, r.get("size") or 0))
+
+
 def build_rows(formats, allow_merge):
     """Video rows (always with sound) first, then audio rows."""
     merge_audio = merge_audio_track(formats) if allow_merge else None
@@ -98,8 +123,13 @@ def build_rows(formats, allow_merge):
         seen.add(row["id"])
         buckets["audio" if row["kind"] == "audio" else "video", preferred].append(row)
 
-    video = buckets["video", True] or buckets["video", False]
-    audio = buckets["audio", True] or buckets["audio", False]
+    video = _dedupe(buckets["video", True] or buckets["video", False])
+    audio = _dedupe(buckets["audio", True] or buckets["audio", False])
     video.sort(key=lambda r: (r["height"], r["size"]), reverse=True)
     audio.sort(key=lambda r: (r["abr"], r["size"]), reverse=True)
+    video, audio = video[:MAX_VIDEO_ROWS], audio[:MAX_AUDIO_ROWS]
+    best = _recommended(video)
+    if best is not None:
+        best["recommended"] = True
+        video = [best] + [row for row in video if row is not best]
     return video + audio
