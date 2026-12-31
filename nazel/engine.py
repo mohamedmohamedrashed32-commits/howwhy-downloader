@@ -702,9 +702,11 @@ class Engine:
         except Exception as error:
             if self._expired_url(error):
                 log("media URL refused; reading the page again: %r" % (error,))
-                if not self._refresh_stream(url, format_id, job_id):
-                    raise
-                return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
+                if self._refresh_stream(url, format_id, job_id):
+                    return self.fetch(url, format_id, folder, suffix, job_id, low,
+                                      high, control)
+                # The page did not give a fresh URL; the ordinary repair still
+                # applies, because a 403 can also be a transient refusal.
             if not self._retryable(error):
                 raise
             log("retrying the transfer once after: %r" % (error,))
