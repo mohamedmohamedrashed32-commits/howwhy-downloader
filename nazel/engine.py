@@ -178,22 +178,24 @@ class Engine:
         finally:
             with self._lock:
                 current = epoch == self._scan_epoch
+                # The rows and the title go in under the same lock as the flag:
+                # a reader that sees scan_running False must also see the result.
                 if current:
                     self._scan_running = False
+                    if found and rows:
+                        self.state.update(rows=rows, title=title,
+                                          status="العنوان: " + title[:40])
+                    self.state.update(
+                        scan_running=False,
+                        busy=bool(self._scan_running or self._active or self._queue))
                 busy = bool(self._scan_running or self._active or self._queue)
             log("milestone scan-done %.3f took=%.3f current=%s"
                 % (time.monotonic(), time.monotonic() - started, current))
             if current:
                 if found and rows:
-                    self.state.update(rows=rows, title=title,
-                                      status="العنوان: " + title[:40],
-                                      scan_running=False, busy=busy)
                     self._reconcile_rows()
                 elif found:
                     self.state.say("مفيش جودات اتلاقت", bad=True)
-                    self.state.update(scan_running=False, busy=busy)
-                else:
-                    self.state.update(scan_running=False, busy=busy)
             self.state.save()
 
     def download(self, row_id):
