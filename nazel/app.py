@@ -15,6 +15,49 @@ PORT_FILE = "port.txt"
 SERVICE_WAIT_SECONDS = 6.0
 WARMUP_DELAY_SECONDS = 2.5
 
+COMMAND_PREFIX = "notification-command"
+
+
+def apply_notification_commands(engine, folder=None):
+    """Apply every command the notification buttons wrote, oldest first.
+
+    Each button press lands in its own file, so two quick taps can never
+    overwrite each other the way one shared file could.
+    """
+    folder = folder or config.files_dir()
+    paths = sorted(folder.glob(COMMAND_PREFIX + "*.txt"), key=lambda item: item.name)
+    applied = 0
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        for line in lines:
+            command = line.strip()
+            if not command:
+                continue
+            if command == "cancel-all":
+                engine.cancel_all()
+                applied += 1
+                continue
+            verb, _, job_id = command.partition(":")
+            if not job_id:
+                continue
+            if verb == "pause":
+                engine.pause(job_id)
+            elif verb == "resume":
+                engine.resume(job_id)
+            elif verb == "cancel":
+                engine.cancel(job_id)
+            else:
+                continue
+            applied += 1
+    return applied
+
 
 def _warm_up():
     """Load the heavy downloader only once the page is already on screen."""
@@ -67,23 +110,9 @@ def run_service():
     android.post_notification("جاهز للتحميل")
     running = serve()
     def watch_notification_commands():
-        command_file = config.files_dir() / "notification-command.txt"
         while True:
             try:
-                command = command_file.read_text(encoding="utf-8").strip()
-                if command:
-                    command_file.write_text("", encoding="utf-8")
-                    if command == "cancel-all":
-                        running.engine.cancel_all()
-                    else:
-                        verb, _, job_id = command.partition(":")
-                        if job_id:
-                            if verb == "pause":
-                                running.engine.pause(job_id)
-                            elif verb == "resume":
-                                running.engine.resume(job_id)
-                            elif verb == "cancel":
-                                running.engine.cancel(job_id)
+                apply_notification_commands(running.engine)
             except OSError:
                 pass
             time.sleep(0.25)

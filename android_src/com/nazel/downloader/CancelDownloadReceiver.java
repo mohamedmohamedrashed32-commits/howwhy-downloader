@@ -29,8 +29,11 @@ public final class CancelDownloadReceiver extends BroadcastReceiver {
             }
         }
         if (command == null) return;
-        try (FileOutputStream out = new FileOutputStream(
-                new File(context.getFilesDir(), "notification-command.txt"), false)) {
+        // One file per press: two quick taps must not overwrite each other while
+        // the service is draining the folder.
+        File commands = new File(context.getFilesDir(),
+                "notification-command-" + System.currentTimeMillis() + ".txt");
+        try (FileOutputStream out = new FileOutputStream(commands, false)) {
             out.write(command.getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         } catch (Exception ignored) { }
