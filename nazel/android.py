@@ -618,3 +618,25 @@ def device_summary():
     lines.append("python: %s" % sys.version.split()[0])
     lines.append("machine: %s" % platform.machine())
     return lines
+
+
+def play_media(uri, mime="*/*", title=""):
+    """Play a published file in the app's own player activity.
+
+    Returns True when the platform player was started. It does not fall back on
+    its own: the caller decides whether an external player is the next step, so
+    the choice is visible in one place instead of hidden here.
+    """
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Intent = _autoclass("android.content.Intent")
+    Uri = _autoclass("android.net.Uri")
+    intent = Intent()
+    intent.setClassName(str(_context.getPackageName()),
+                        "com.nazel.downloader.PlayerActivity")
+    intent.setDataAndType(Uri.parse(str(uri)), str(mime or "*/*"))
+    intent.putExtra("title", str(title or ""))
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    _context.startActivity(intent)
+    return True

@@ -247,6 +247,14 @@ def main(argv):
         if "</application>" not in text:
             raise SystemExit("patch anchor missing: application closing tag")
         text = text.replace("</application>", receiver + "</application>", 1)
+        # The platform player is a second activity: fullscreen, no title bar,
+        # not exported, and it survives rotation without being recreated.
+        player = ("\n        <activity android:name=\"com.nazel.downloader.PlayerActivity\""
+                  " android:exported=\"false\""
+                  " android:configChanges=\"orientation|screenSize|keyboardHidden\""
+                  " android:theme=\"@android:style/Theme.Black.NoTitleBar.Fullscreen\" />\n        ")
+        if "PlayerActivity" not in text:
+            text = text.replace("</application>", player + "</application>", 1)
     # Give the activity a dark window theme before Android creates the WebView.
     activity_tag = re.search(r"<activity\b(?:\{\{.*?\}\}|\{\%.*?\%\}|[^>{])*?>", text, re.DOTALL)
     if not activity_tag:
@@ -286,7 +294,7 @@ def main(argv):
                    "com.nazel.downloader.ShareActivity", "@style/NazelShareTheme"):
         if marker not in text:
             raise SystemExit("manifest patch missing marker: " + marker)
-    print("patched manifest: share target and notification cancel receiver")
+    print("patched manifest: share target, cancel receiver and the player activity")
 
     text = activity.read_text()
     for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'", "android_asset/nazel_boot.html"):

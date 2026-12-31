@@ -190,6 +190,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, "asset missing")
         return self._send(200, data, asset[1])
 
+    def play_download(self, payload):
+        """Play in the platform player, and only fall back when it cannot."""
+        record = downloads.get(str(payload.get("id", "")))
+        if record is None:
+            return self._json({"played": False, "error": "الملف مش موجود في السجل"})
+        if not config.IS_ANDROID:
+            return self._json({"played": False, "error": "المشغل الداخلي متاح على أندرويد فقط"})
+        try:
+            if android.content_uri_exists(record.get("uri", "")) is False:
+                raise OSError("الملف اتمسح من خارج التطبيق")
+            android.play_media(record.get("uri", ""), record.get("mime", "*/*"),
+                               record.get("title", ""))
+            return self._json({"played": True})
+        except Exception as error:
+            log_exception("platform player failed", error)
+            try:
+                android.open_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
+                return self._json({"played": False, "opened_external": True,
+                                   "error": "المشغل الداخلي مش قادر يفتح الملف؛ فتحته بمشغل خارجي."})
+            except Exception as second:
+                log_exception("external player failed", second)
+                return self._json({"played": False,
+                                   "error": "مقدرتش أفتح الملف بأي مشغل."})
+
     def export_logs(self):
         """Write the diagnostic report and hand it to the Android share sheet."""
         try:
@@ -308,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/downloads/open", "/api/downloads/share", "/api/downloads/delete"):
             # Diagnostics: shows whether a tap reached the service at all.
             log("downloads request %s" % path.rsplit("/", 1)[1])
+        if path == "/api/downloads/play":
+            return self.play_download(payload)
         if path == "/api/downloads/open":
             record = downloads.get(str(payload.get("id", "")))
             if record is None:

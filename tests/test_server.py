@@ -56,6 +56,39 @@ class ServerTest(TempHomeTest):
         self.assertLess(time.monotonic() - started, 1.0, "warm-up waited although the page was up")
         self.assertEqual(loaded, [True], "warm-up did not load after the state request")
 
+    def test_playing_a_file_uses_the_platform_player_first(self):
+        from nazel import android, downloads
+        record = downloads.add("t", {"uri": "content://media/1", "mime": "video/mp4",
+                                     "display_name": "clip.mp4", "path": ""}, "video")
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "content_uri_exists", return_value=True), \
+                mock.patch.object(android, "play_media", return_value=True) as play:
+            result = self.post("/api/downloads/play", {"id": record["id"]})
+        self.assertTrue(result["played"])
+        self.assertEqual(play.call_args[0][0], "content://media/1")
+        self.assertEqual(play.call_args[0][1], "video/mp4")
+
+    def test_a_file_the_platform_player_refuses_goes_to_an_external_player(self):
+        from nazel import android, downloads
+        record = downloads.add("t", {"uri": "content://media/2", "mime": "video/mp4",
+                                     "display_name": "clip.mp4", "path": ""}, "video")
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "content_uri_exists", return_value=True), \
+                mock.patch.object(android, "play_media", side_effect=OSError("no codec")), \
+                mock.patch.object(android, "open_content_uri") as external:
+            result = self.post("/api/downloads/play", {"id": record["id"]})
+        self.assertFalse(result["played"])
+        self.assertTrue(result["opened_external"])
+        self.assertEqual(external.call_args[0][0], "content://media/2")
+
+    def test_off_the_phone_the_page_keeps_its_own_player(self):
+        from nazel import downloads
+        record = downloads.add("t", {"uri": "", "mime": "video/mp4",
+                                     "display_name": "clip.mp4", "path": ""}, "video")
+        result = self.post("/api/downloads/play", {"id": record["id"]})
+        self.assertFalse(result["played"])
+        self.assertIn("أندرويد", result["error"])
+
     def test_the_log_export_writes_a_file_off_the_phone(self):
         result = self.post("/api/logs", {})
         self.assertFalse(result["shared"])

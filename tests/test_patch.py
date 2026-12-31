@@ -70,3 +70,12 @@ class PythonActivity {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlayerActivityPatchTest(unittest.TestCase):
+    def test_the_manifest_declares_the_player_activity(self):
+        from tests.support import ROOT
+        source = (ROOT / "tools" / "patch_p4a.py").read_text(encoding="utf-8")
+        self.assertIn("PlayerActivity", source)
+        self.assertIn("Theme.Black.NoTitleBar.Fullscreen", source)
+        self.assertIn('android:exported=\\"false\\"', source)

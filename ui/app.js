@@ -432,9 +432,18 @@
   /* ---------- player ---------- */
   function openPlayer(record) {
     playerRecord = record;
+    // The platform player is the one that plays; the page's own video element is
+    // only the fallback for a file the platform reports it cannot decode.
+    post('/api/downloads/play', {id: record.id}).then(function (result) {
+      if (result.played || result.opened_external) { return; }
+      showInPagePlayer(record, result.error || '');
+    }).catch(function () { showInPagePlayer(record, ''); });
+  }
+
+  function showInPagePlayer(record, note) {
     setText($('player-title'), record.file_name || record.title || 'ملف');
     setText($('player-meta'), formatSize(record.size));
-    setText($('player-feedback'), '');
+    setText($('player-feedback'), note);
     var video = $('player');
     video.src = '/api/media?id=' + encodeURIComponent(record.id);
     showScreen('player', true);
