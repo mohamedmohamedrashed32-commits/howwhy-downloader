@@ -62,10 +62,30 @@ class EngineTest(TempHomeTest):
         self.assertEqual(state.title, "First")
         self.assertTrue(state.rows)
 
-    def test_scan_failure(self):
+    def test_scan_failure_carries_the_real_cause(self):
         state = self.scanned(error="ERROR: boom")
-        self.assertEqual(state.status, "فشل الفحص: حصل خطأ أثناء العملية. راجع الرابط وحاول تاني.")
+        self.assertIn("boom", state.status, "a screenshot of the row must show why")
+        self.assertTrue(state.status.startswith("فشل الفحص: "))
         self.assertFalse(state.busy)
+
+    def test_the_error_text_keeps_the_cause_and_falls_back_to_arabic(self):
+        self.assertIn("HTTP Error 403: Forbidden", engine._short(OSError("HTTP Error 403: Forbidden")))
+        self.assertIn("timed out", engine._short(OSError("timed out")))
+        self.assertIn("مشكلة في الاتصال", engine._short(OSError("timed out")))
+        self.assertEqual(engine._short(OSError("")),
+                         "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني.")
+        long_error = OSError("x" * 500)
+        self.assertLessEqual(len(engine._short(long_error)), 200)
+
+    def test_a_job_saved_by_an_older_build_gets_its_title_cleaned(self):
+        state = self.scanned()
+        job = self.engine._enqueue(
+            {"id": "137", "kind": "video", "audio_id": "140"},
+            "https://example.com/v",
+            "ناس فشلت تشحن ٤ موبيل لمدة سنت | 41K views · 494 reactions")
+        reloaded = jobs.JobStore()
+        self.assertEqual(reloaded.get(job["id"])["title"],
+                         "ناس فشلت تشحن ٤ موبيل لمدة سنت")
 
     def test_download_one_file(self):
         state = self.scanned()
@@ -387,6 +407,37 @@ class EngineTest(TempHomeTest):
                   "fragment_index": 3, "fragment_count": 10})
         self.assertTrue(synced.called)
 
+    def test_a_cut_transfer_is_retried_once_and_resumes(self):
+        state = self.scanned()
+        saved = self.home / "retry.mp4"
+        saved.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 4096)
+        calls = []
+
+        def fake_fetch(url, format_id, folder, suffix, job_id, low, high, control=None):
+            calls.append(format_id)
+            if len(calls) == 1:
+                raise OSError("HTTP Error 403: Forbidden")
+            return saved
+
+        with mock.patch.object(self.engine, "fetch", side_effect=fake_fetch):
+            result = self.engine._fetch("https://e.com/v", "137", self.home, "فيديو",
+                                        None, 0, 90, {})
+        self.assertEqual(calls, ["137", "137"], "a 403 is retried once")
+        self.assertEqual(result, saved)
+
+    def test_a_refusal_that_will_not_heal_is_not_retried(self):
+        self.make()
+        calls = []
+
+        def fake_fetch(*args, **kwargs):
+            calls.append(1)
+            raise OSError("Unsupported URL: https://e.com/v")
+
+        with mock.patch.object(self.engine, "fetch", side_effect=fake_fetch):
+            with self.assertRaises(OSError):
+                self.engine._fetch("https://e.com/v", "137", self.home, "فيديو", None, 0, 90, {})
+        self.assertEqual(len(calls), 1)
+
     def test_the_download_name_does_not_depend_on_the_page_title(self):
         """A title that changes between attempts must not restart a resume."""
         state = self.scanned()
@@ -400,8 +451,11 @@ class EngineTest(TempHomeTest):
         opts = self.make().options(URL)
         self.assertNotIn("cookiefile", opts)
         self.assertEqual(opts["playlist_items"], "1")
-        self.assertEqual(opts["socket_timeout"], 2)
-        self.assertEqual(opts["retries"], 0)
+        # A phone link stalls; a two-second timeout with no retries aborted
+        # ordinary downloads.
+        self.assertGreaterEqual(opts["socket_timeout"], 15)
+        self.assertGreaterEqual(opts["retries"], 2)
+        self.assertGreaterEqual(opts["fragment_retries"], 5)
 
 
 class WordingTest(unittest.TestCase):

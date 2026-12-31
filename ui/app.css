@@ -931,3 +931,29 @@ button, input, select, textarea { font-family: inherit; }
   .nz-floating-nav { padding: 3px; }
   .nz-nav-btn { height: 34px; padding: 0 12px; font-size: 10px; }
 }
+
+/* ---------- portrait: one column, the screen itself scrolls ---------- */
+@media (orientation: portrait) {
+  .nz-new { padding: 10px 14px 0; }
+  .nz-header { padding: 4px 2px 10px; }
+  #screen-download.active {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  #screen-download.active::-webkit-scrollbar { display: none; }
+  #formats-area { display: flex; flex-direction: column; gap: 10px; }
+  #formats-area > .nz-surface { flex: 0 0 auto; }
+  #screen-downloads.active, #screen-settings.active {
+    display: block;
+    column-count: 1;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  #screen-downloads.active > .nz-surface,
+  #screen-settings.active > .nz-surface { margin-bottom: 10px; }
+  .nz-video-box video { max-height: 42vh; }
+  .nz-nav-btn { height: 38px; }
+}

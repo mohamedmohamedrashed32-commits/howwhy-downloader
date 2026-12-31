@@ -53,19 +53,45 @@ def preload():
         log("yt-dlp failed to import: %r" % (error,))
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+DETAIL_LIMIT = 170
+
+
+def _detail(error):
+    """The exception's own words, trimmed to something a screenshot can hold."""
+    text = ANSI.sub("", str(error or ""))
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    chosen = next((line for line in lines if line.upper().startswith("ERROR:")), lines[-1])
+    if chosen.upper().startswith("ERROR:"):
+        chosen = chosen[len("ERROR:"):].strip()
+    return chosen[:DETAIL_LIMIT]
+
+
 def _short(error):
-    """Return a stable Arabic user message; raw diagnostics stay in nazel.log."""
-    raw = str(error).lower()
+    """Arabic explanation plus the real cause; the raw trace stays in nazel.log.
+
+    The cause is kept on purpose: a screenshot of the row has to say what broke,
+    and a generic line hides exactly the thing that needs fixing.
+    """
+    detail = _detail(error)
+    raw = detail.lower()
+    hint = ""
     if "429" in raw or "confirm you're not a bot" in raw or "sign in" in raw or "login" in raw:
-        return "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
-    if any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns", "temporary failure")):
-        return "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
-    if "unknown url" in raw or "android.net.uri" in raw or "illegalargumentexception" in raw:
-        return "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني."
-    if "javascript runtime" in raw or "js runtime" in raw:
-        return "YouTube محتاج JavaScript runtime مش موجود في النسخة الحالية."
-    if "no space left" in raw or "enospc" in raw:
-        return "مساحة الجهاز خلصت. امسح ملفات وحاول تاني."
+        hint = "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
+    elif any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns", "temporary failure")):
+        hint = "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
+    elif "no space left" in raw or "enospc" in raw:
+        hint = "مساحة الجهاز خلصت. امسح ملفات وحاول تاني."
+    elif "javascript runtime" in raw or "js runtime" in raw:
+        hint = "YouTube محتاج JavaScript runtime مش موجود في النسخة الحالية."
+    elif "unknown url" in raw or "android.net.uri" in raw or "illegalargumentexception" in raw:
+        hint = "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني."
+    if hint and detail:
+        return "%s (%s)" % (hint, detail)
+    if detail:
+        return "حصل خطأ: " + detail
     return "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني."
 
 
@@ -124,8 +150,10 @@ class Engine:
             "noplaylist": True, "playlist_items": "1", "quiet": True,
             "no_warnings": True, "noprogress": True, "no_color": True,
             "logger": media_log, "plugin_dirs": [], "windowsfilenames": True,
-            "socket_timeout": 2, "retries": 0, "fragment_retries": 0,
-            "concurrent_fragment_downloads": 4, "continuedl": True,
+            # A phone link stalls: a two-second socket timeout with no retries
+            # turned an ordinary hiccup into a failed download.
+            "socket_timeout": 20, "retries": 3, "fragment_retries": 10,
+            "concurrent_fragment_downloads": 2, "continuedl": True,
         }
         if self.state.cookie_count and cookies.path().is_file():
             opts["cookiefile"] = str(cookies.path())
@@ -612,19 +640,44 @@ class Engine:
         path.replace(target)
         return target
 
+    @staticmethod
+    def _retryable(error):
+        """A cut transfer is worth one more attempt; a refusal is not."""
+        message = str(error).lower()
+        return any(token in message for token in (
+            "http error 403", "http error 404", "http error 416", "http error 429",
+            "incompleteread", "connection reset", "connection aborted",
+            "remote end closed", "timed out", "timeout", "unable to download",
+            "incomplete read", "eof occurred", "broken pipe",
+        ))
+
+    def _fetch(self, url, format_id, folder, suffix, job_id, low, high, control):
+        """One transfer, with a single retry that resumes the partial file."""
+        try:
+            return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
+        except (PauseRequested, CancelRequested):
+            raise
+        except Exception as error:
+            if not self._retryable(error):
+                raise
+            log("retrying the transfer once after: %r" % (error,))
+            if job_id:
+                self.job_store.update(job_id, phase="retrying")
+            return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
+
     def _produce(self, url, row, root, job_id=None, control=None, name=""):
         if row["kind"] != "merge":
             if job_id:
                 self.job_store.update(job_id, phase="downloading")
             suffix = "صوت" if row["kind"] == "audio" else "فيديو"
-            produced = self.fetch(url, row["id"], root / "media", suffix,
-                                  job_id, 0, 92, control)
+            produced = self._fetch(url, row["id"], root / "media", suffix,
+                                   job_id, 0, 92, control)
             return self._pretty_name(produced, name)
-        video = self.fetch(url, row["id"], root / "video", "فيديو",
-                           job_id, 0, 75, control)
+        video = self._fetch(url, row["id"], root / "video", "فيديو",
+                            job_id, 0, 75, control)
         self._check_control(control or {})
-        audio = self.fetch(url, row["audio_id"], root / "audio", "صوت",
-                           job_id, 75, 90, control)
+        audio = self._fetch(url, row["audio_id"], root / "audio", "صوت",
+                            job_id, 75, 90, control)
         self._check_control(control or {})
         if job_id:
             self.job_store.update(job_id, phase="finalizing")
@@ -710,8 +763,12 @@ class Engine:
             code = ydl.download([url])
         outputs = [p for p in folder.iterdir() if p.is_file() and p.stat().st_size >= 1024
                    and p.suffix.lower() not in PARTIAL_SUFFIXES]
-        if code != 0 or len(outputs) != 1:
+        if len(outputs) != 1:
             raise OSError("الملف مانزلش كامل أو حجمه غير صالح")
+        if code != 0:
+            # yt-dlp returns non-zero when it wanted a remuxer we do not ship.
+            # The bytes are on disk and valid, so keep the file.
+            log("yt-dlp exited %s but left one file; keeping it" % code)
         return self._ensure_media(outputs[0])
 
     @staticmethod

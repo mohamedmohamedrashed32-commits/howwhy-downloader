@@ -208,7 +208,7 @@ class PackagingTest(TempHomeTest):
         self.assertIn("package.domain = com.nazel", spec)
         self.assertIn("version = 2.4.0", spec)
         self.assertIn("android.numeric_version = 2005000", spec)
-        self.assertIn("orientation = landscape", spec)
+        self.assertIn("orientation = sensor", spec)
         self.assertIn("presplash.filename", spec)
         self.assertIn("icon.filename", spec)
         self.assertTrue((ROOT / "assets/presplash.png").is_file())

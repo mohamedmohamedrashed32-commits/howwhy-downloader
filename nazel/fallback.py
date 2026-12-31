@@ -30,8 +30,11 @@ VIDEO_TAGS = (
     re.compile(r'"contentUrl"\s*:\s*"([^"]+)"', re.I),
     re.compile(r'<video[^>]+src=["\']([^"\']+)', re.I),
     re.compile(r'<source[^>]+src=["\']([^"\']+)', re.I),
-    re.compile(r'"playAddr"\s*:\s*"([^"]+)"'),
-    re.compile(r'"downloadAddr"\s*:\s*"([^"]+)"'),
+    # TikTok and Instagram carry their streams in page JSON.
+    re.compile(r'"(?:playAddr|downloadAddr)"\s*:\s*"([^"]+)"'),
+    # Facebook names the same thing differently in its own page JSON.
+    re.compile(r'"(?:playable_url|playable_url_quality_hd|browser_native_hd_url|browser_native_sd_url)"\s*:\s*"([^"]+)"'),
+    re.compile(r'"(?:hd_src|sd_src)"\s*:\s*"([^"]+)"'),
 )
 CONTAINERS = (
     (".m3u8", "mp4"), (".mp4", "mp4"), (".m4v", "mp4"), (".webm", "webm"),
@@ -76,6 +79,16 @@ def candidates(page):
     return found
 
 
+def head_size(url, timeout=TIMEOUT):
+    """Content-Length when the server offers one, so the row can show a size."""
+    try:
+        request = urllib.request.Request(url, headers=HEADERS, method="HEAD")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.headers.get("Content-Length") or 0)
+    except Exception:
+        return 0
+
+
 def search(url, timeout=TIMEOUT):
     """Return an info dict shaped like yt-dlp's, or raise when nothing is found."""
     page = fetch_page(url, timeout)
@@ -95,7 +108,7 @@ def search(url, timeout=TIMEOUT):
             "vcodec": None,
             "acodec": None,
             "height": 0,
-            "filesize": 0,
+            "filesize": head_size(candidate, timeout),
             "http_headers": dict(HEADERS),
         })
     if not formats:

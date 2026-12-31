@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 
-from . import files
+from . import files, formats
 
 STORE_FILE = "jobs.json"
 STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
@@ -36,7 +36,8 @@ class JobStore:
                 job = {k: item.get(k) for k in FIELDS}
                 job["phase"] = job.get("phase") or "queued"
                 job["speed"] = int(job.get("speed") or 0)
-                job["title"] = str(job.get("title") or "نازل")
+                # Titles saved by older builds still carry the page counters.
+                job["title"] = formats.clean_title(job.get("title")) or "نازل"
                 if job["state"] not in STATES:
                     continue
                 # A process death cannot leave a live worker. Keep its partials.
