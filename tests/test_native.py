@@ -110,6 +110,29 @@ class NativeTest(TempHomeTest):
         self.assertEqual(str(caught.exception), "اتوقف مؤقتًا")
         self.assertIn(("pause",), job.calls)
 
+    def test_the_class_is_resolved_before_the_worker_starts(self):
+        seen = {}
+
+        def failing(name):
+            seen["thread"] = threading.current_thread().name
+            raise RuntimeError("ClassNotFoundException: com.nazel.downloader.NativeDownloader")
+
+        with mock.patch.object(native, "_autoclass", side_effect=failing):
+            with self.assertRaises(OSError) as caught:
+                native.download("https://cdn/x.mp4", self.target())
+        self.assertIn("ClassNotFoundException", str(caught.exception))
+        self.assertEqual(seen["thread"], threading.current_thread().name)
+
+    def test_the_worker_detaches_from_the_jvm_before_it_exits(self):
+        job = FakeJob(written=1000, total=1000, work_seconds=0.2)
+        detached = []
+        with self.install(job), \
+                mock.patch.object(native.android, "detach_thread",
+                                  side_effect=lambda: detached.append(threading.current_thread().name)):
+            native.download("https://cdn/x.mp4", self.target())
+        self.assertEqual(len(detached), 1, "the worker never detached")
+        self.assertNotEqual(detached[0], threading.current_thread().name)
+
     def test_native_is_off_until_the_app_runs_on_android(self):
         self.assertFalse(native.available())
 

@@ -9,8 +9,8 @@ path crosses the bridge per chunk.
 import threading
 import time
 
-from . import config
-from .logs import log
+from . import android, config
+from .logs import log, log_exception
 
 POLL_SECONDS = 0.2
 USER_AGENT = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
@@ -33,8 +33,13 @@ def download(url, target, headers=None, progress=None, control=None):
     `progress(downloaded, total)` is called while it runs, `control` is the same
     {"pause": bool, "cancel": bool} dict the queue already uses.
     """
-    Downloader = _autoclass("com.nazel.downloader.NativeDownloader")
-    job = Downloader()
+    try:
+        # Resolve the class on the calling thread: a worker thread can be
+        # attached to the JVM with a loader that cannot see app classes.
+        job = _autoclass("com.nazel.downloader.NativeDownloader")()
+    except Exception as error:
+        log_exception("native downloader class unavailable", error)
+        raise OSError("%s: %s" % (type(error).__name__, error))
     headers = headers or {}
     user_agent = headers.get("User-Agent") or headers.get("user-agent") or USER_AGENT
     referer = headers.get("Referer") or headers.get("referer") or ""
@@ -45,6 +50,9 @@ def download(url, target, headers=None, progress=None, control=None):
             outcome["ok"] = bool(job.start(str(url), str(target), user_agent, referer))
         except Exception as error:  # pragma: no cover - bridge failure
             outcome["error"] = "%s: %s" % (type(error).__name__, error)
+        finally:
+            # This thread touched Java; ART aborts the process if it exits attached.
+            android.detach_thread()
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
