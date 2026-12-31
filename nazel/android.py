@@ -659,3 +659,23 @@ def js_runtime_path():
     import os
     path = os.path.join(folder, "libqjs.so")
     return path if os.path.isfile(path) else ""
+
+
+def report_fully_drawn():
+    """Tell the system the first real frame is up, so TTFD is measurable.
+
+    Called once, after the page has asked for its first state: boot.html is only
+    the shell, so the useful launch number is time-to-fully-drawn, not the
+    Displayed line the system logs when the activity first appears.
+    """
+    if _activity_class is None:
+        return False
+    try:
+        activity = _activity_class.mActivity
+        if activity is None:
+            return False
+        activity.reportFullyDrawn()
+        return True
+    except Exception as error:
+        log("reportFullyDrawn failed: %r" % (error,))
+        return False

@@ -39,6 +39,13 @@ class ServerTest(TempHomeTest):
         self.assertEqual(caught.exception.code, code)
         caught.exception.close()
 
+    def test_the_first_state_also_marks_the_app_fully_drawn(self):
+        from nazel import android
+        with mock.patch.object(android, "report_fully_drawn", return_value=True) as drawn:
+            self.open("/api/state")
+            self.open("/api/state")
+        self.assertEqual(drawn.call_count, 1, "fully-drawn must be reported once")
+
     def test_the_first_state_request_releases_the_engine_warm_up(self):
         from nazel import app
         self.assertFalse(self.server.first_state.is_set())

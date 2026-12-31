@@ -148,6 +148,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.first_state_seen = True
                 self.server.first_state.set()
                 log("milestone first-api-state %.3f" % time.monotonic())
+                # The page has its data: that is the first frame the user can
+                # actually use, so it is the number worth reporting.
+                if android.report_fully_drawn():
+                    log("milestone fully-drawn %.3f" % time.monotonic())
             return self._json(state.snapshot())
         if url.path == "/api/share":
             session = self.server.engine.share_get(query.get("id", [""])[0])
