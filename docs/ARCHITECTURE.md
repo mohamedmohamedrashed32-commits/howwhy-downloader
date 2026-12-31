@@ -57,6 +57,27 @@ behind one interface; every byte transfer keeps its own resume state on disk.
   the platform player in place of the WebView `<video>` element, and the startup
   path measured on the phone.
 
+
+## Service lifetime (verified, not assumed)
+
+Android 15 (API 35) puts a time limit on `dataSync` foreground services for apps
+that target 35 or higher: six hours in any 24, after which the system calls
+`Service.onTimeout(int, int)`, the service stops being foreground, and it has a
+few seconds to call `stopSelf()` or the system throws
+`android.app.RemoteServiceException: A foreground service of type dataSync did
+not stop within its timeout`. The timer is shared by all of the app's `dataSync`
+services and resets when the user brings the app to the foreground.
+Source: https://developer.android.com/develop/background-work/services/fgs/timeout
+
+What that means here: this build sets `android.api = 34` (buildozer.spec:22), so
+the limit does not apply to it today. Raising the target to 35 or higher makes
+it apply, and at that point the service must override `onTimeout` to persist job
+state and `stopSelf()` inside the window - the Python service class comes from
+python-for-android, so that means shipping a Java subclass and pointing the
+manifest at it. Until then the timer is still worth knowing about, because
+opening the app resets it, and a transfer that is paused rather than killed
+resumes from its per-segment state either way.
+
 ## Costs of each decision
 
 - **Four segments.** More sockets per file; some servers rate-limit per IP.
