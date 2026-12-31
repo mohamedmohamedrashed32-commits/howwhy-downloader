@@ -328,17 +328,11 @@ class Engine:
     def _enqueue(self, row, url, title):
         """Create a durable job for one row and put it on the queue. Caller locks."""
         folder = config.files_dir() / "jobs" / "pending"
-        job = self.job_store.create(url, row, folder, title)
-        folder = config.files_dir() / "jobs" / job["id"]
         stream = (self._plain.get(str(row.get("id")))
                   or self._direct.get(str(row.get("id"))))
-        changes = {"folder": str(folder)}
-        if stream:
-            # The URL and headers live in memory only during a scan; without this
-            # a restart would send the job down the yt-dlp path under a different
-            # name and orphan the .part it had already written.
-            changes["stream"] = dict(stream)
-        job = self.job_store.update(job["id"], **changes)
+        job = self.job_store.create(url, row, folder, title, stream=stream)
+        folder = config.files_dir() / "jobs" / job["id"]
+        job = self.job_store.update(job["id"], folder=str(folder))
         self._controls[job["id"]] = {"pause": False, "cancel": False}
         self._queue.append(job["id"])
         return job

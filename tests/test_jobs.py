@@ -29,3 +29,23 @@ class JobStoreTest(TempHomeTest):
         item = store.create("https://example.com/v", {"id": "18", "kind": "video"}, "/jobs/b")
         with self.assertRaises(ValueError):
             store.update(item["id"], state="unknown")
+
+
+class StreamOnCreateTest(unittest.TestCase):
+    """The stream must be in the record from the moment the job exists."""
+
+    def test_create_keeps_the_stream_it_was_given(self):
+        from nazel import jobs
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            store = jobs.JobStore.__new__(jobs.JobStore)
+            store._lock = __import__("threading").RLock()
+            store._jobs = {}
+            store.path = __import__("pathlib").Path(folder) / "jobs.json"
+            store._write_locked = lambda: None
+            stream = {"url": "https://cdn/x.mp4", "headers": {"User-Agent": "U"},
+                      "id": "vid", "ext": "mp4", "via": "native"}
+            job = store.create("https://e.com/v", {"id": "18", "kind": "video"},
+                               __import__("pathlib").Path(folder), "T", stream=stream)
+            self.assertEqual(job["stream"]["url"], "https://cdn/x.mp4")
+            self.assertEqual(store.get(job["id"])["stream"]["via"], "native")

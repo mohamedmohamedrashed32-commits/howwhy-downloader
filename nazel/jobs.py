@@ -52,7 +52,7 @@ class JobStore:
         files.write_private(STORE_FILE,
                             json.dumps(list(self._jobs.values()), ensure_ascii=False))
 
-    def create(self, url, row, folder, title=""):
+    def create(self, url, row, folder, title="", stream=None):
         now = int(time.time())
         job = {
             "id": uuid.uuid4().hex, "url": str(url), "title": str(title or "نازل"),
@@ -63,6 +63,10 @@ class JobStore:
             "error": "", "published_uri": "", "created_at": now,
             "updated_at": now, "phase": "queued",
         }
+        if stream:
+            # The URL and headers the scan found, kept with the job so a restart
+            # can still transfer it instead of falling back to another path.
+            job["stream"] = dict(stream)
         with self._lock:
             self._jobs[job["id"]] = job
             self._write_locked()
