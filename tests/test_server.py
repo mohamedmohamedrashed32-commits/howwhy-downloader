@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -37,6 +38,23 @@ class ServerTest(TempHomeTest):
             self.open(path, **kwargs)
         self.assertEqual(caught.exception.code, code)
         caught.exception.close()
+
+    def test_the_first_state_request_releases_the_engine_warm_up(self):
+        from nazel import app
+        self.assertFalse(self.server.first_state.is_set())
+        self.open("/api/state")
+        self.assertTrue(self.server.first_state.is_set(),
+                        "the page asked for state but the engine was not released")
+
+    def test_warm_up_loads_the_engine_once_the_page_asked_for_state(self):
+        from nazel import app
+        loaded = []
+        self.server.first_state.set()
+        started = time.monotonic()
+        with mock.patch.object(app.engine, "preload", side_effect=lambda: loaded.append(True)):
+            app._warm_up(self.server)
+        self.assertLess(time.monotonic() - started, 1.0, "warm-up waited although the page was up")
+        self.assertEqual(loaded, [True], "warm-up did not load after the state request")
 
     def test_the_log_export_writes_a_file_off_the_phone(self):
         result = self.post("/api/logs", {})

@@ -13,7 +13,7 @@ from .state import State
 
 PORT_FILE = "port.txt"
 SERVICE_WAIT_SECONDS = 6.0
-WARMUP_DELAY_SECONDS = 2.5
+WARMUP_DELAY_SECONDS = 10.0
 
 COMMAND_PREFIX = "notification-command"
 
@@ -59,10 +59,19 @@ def apply_notification_commands(engine, folder=None):
     return applied
 
 
-def _warm_up():
-    """Load the heavy downloader only once the page is already on screen."""
-    time.sleep(WARMUP_DELAY_SECONDS)
+def _warm_up(running=None):
+    """Load the heavy downloader only once the page has asked for its state.
+
+    A fixed delay was a guess: on a slow phone it could still overlap the first
+    frame, and on a fast one it wasted time. The page's first /api/state is the
+    signal that it is up, with a ceiling so the engine never stays cold forever.
+    """
+    if running is not None:
+        ready = getattr(running, "first_state", None)
+        if ready is not None and not ready.wait(WARMUP_DELAY_SECONDS):
+            log("warm-up: no state request after %.1fs, loading anyway" % WARMUP_DELAY_SECONDS)
     engine.preload()
+    log("milestone engine-loaded %.3f" % time.monotonic())
 
 
 def serve():
@@ -81,7 +90,7 @@ def serve():
     running.engine = worker_engine
     log("milestone service-serving %.3f" % time.monotonic())
     files.write_private(PORT_FILE, "%d\n" % running.port)
-    threading.Thread(target=_warm_up, daemon=True).start()
+    threading.Thread(target=_warm_up, args=(running,), daemon=True).start()
     return running
 
 

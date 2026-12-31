@@ -146,6 +146,7 @@ class Handler(BaseHTTPRequestHandler):
             self._consume_pending_share()
             if not getattr(self.server, "first_state_seen", False):
                 self.server.first_state_seen = True
+                self.server.first_state.set()
                 log("milestone first-api-state %.3f" % time.monotonic())
             return self._json(state.snapshot())
         if url.path == "/api/share":
@@ -406,6 +407,9 @@ class Server(ThreadingHTTPServer):
         self.engine = engine
         self.token = token
         self.first_state_seen = False
+        # Set when the page has asked for its first state: the engine may load
+        # from then on, not before.
+        self.first_state = threading.Event()
         super().__init__(("127.0.0.1", port), Handler)
 
     @property
