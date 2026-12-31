@@ -257,3 +257,9 @@ class PackagingTest(TempHomeTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_the_idle_notification_does_not_show_a_frozen_progress_bar(self):
+        source = (ROOT / "nazel" / "android.py").read_text(encoding="utf-8")
+        self.assertNotIn("setProgress(100, 0, False)", source,
+                         "an idle notification would draw a 0% bar")
+        self.assertIn("setProgress(0, 0, False)", source)

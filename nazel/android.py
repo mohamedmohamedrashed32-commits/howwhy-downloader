@@ -169,7 +169,8 @@ def post_notification(text):
         builder.setOngoing(True)
         builder.setOnlyAlertOnce(True)
         _add_cancel_action(builder)
-        builder.setProgress(100, 0, False)
+        # max 0 hides the bar; max 100 at 0 drew a frozen 0% bar on the idle row.
+        builder.setProgress(0, 0, False)
         _add_launch_intent(builder)
         _service.startForeground(NOTIFICATION_ID, builder.build())
     except Exception as error:
