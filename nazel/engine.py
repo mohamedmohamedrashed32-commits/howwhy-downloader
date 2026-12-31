@@ -220,7 +220,8 @@ class Engine:
                 continue
             self._plain[str(fmt["format_id"])] = {
                 "url": fmt["url"], "headers": fmt.get("http_headers") or {},
-                "id": info.get("id") or "", "ext": fmt.get("ext") or "mp4"}
+                "id": info.get("id") or "", "ext": fmt.get("ext") or "mp4",
+                "via": "native"}
         duration = int(info.get("duration") or 0)
         return info, formats.build_rows(found, muxer.available(), duration)
 
@@ -230,8 +231,9 @@ class Engine:
         info = fallback.search(url)
         for fmt in info.get("formats") or []:
             self._direct[str(fmt["format_id"])] = {
-                "url": fmt["url"], "ext": fmt["ext"],
+                "url": fmt["url"], "ext": fmt["ext"], "id": info.get("id") or "",
                 "headers": fmt.get("http_headers") or fallback.HEADERS,
+                "via": "fallback",
             }
         duration = int(info.get("duration") or 0)
         return info, formats.build_rows(info.get("formats") or [], muxer.available(), duration)
@@ -311,7 +313,15 @@ class Engine:
         folder = config.files_dir() / "jobs" / "pending"
         job = self.job_store.create(url, row, folder, title)
         folder = config.files_dir() / "jobs" / job["id"]
-        job = self.job_store.update(job["id"], folder=str(folder))
+        stream = (self._plain.get(str(row.get("id")))
+                  or self._direct.get(str(row.get("id"))))
+        changes = {"folder": str(folder)}
+        if stream:
+            # The URL and headers live in memory only during a scan; without this
+            # a restart would send the job down the yt-dlp path under a different
+            # name and orphan the .part it had already written.
+            changes["stream"] = dict(stream)
+        job = self.job_store.update(job["id"], **changes)
         self._controls[job["id"]] = {"pause": False, "cancel": False}
         self._queue.append(job["id"])
         return job
@@ -747,16 +757,23 @@ class Engine:
                 last_notification[0] = now
                 self.sync_notifications()
 
-        plain = self._plain.get(str(format_id))
+        stream = (self._plain.get(str(format_id)) or self._direct.get(str(format_id)))
+        if stream is None and job_id:
+            record = self.job_store.get(job_id) or {}
+            stream = record.get("stream") or None
+        plain = stream if (stream or {}).get("via", "native") == "native" else None
         if plain and native.available():
             from . import native as native_transfer
             target = folder / ("%s (%s)%s" % (plain.get("id") or "media", format_id, plain.get("ext") or "mp4"))
+            state_path = None
+            if job_id:
+                state_path = config.files_dir() / "jobs" / ("%s.parts" % job_id)
             try:
                 native_transfer.download(
                     plain["url"], target, plain.get("headers"),
                     progress=lambda done, total: report(
                         done, (done / total) if total and total > 0 else None),
-                    control=control)
+                    control=control, state_path=state_path)
             except OSError:
                 # A pause or cancel is not a failure: let the queue classify it.
                 self._check_control(control or {})
@@ -764,6 +781,8 @@ class Engine:
             return self._ensure_media(target)
 
         direct = self._direct.get(str(format_id))
+        if direct is None and (stream or {}).get("via") == "fallback":
+            direct = stream
         if direct:
             target = folder / ("%s (%s)%s" % (direct.get("id") or "media", format_id, direct["ext"]))
             from . import fallback

@@ -113,6 +113,16 @@ public final class NativeDownloader {
      * @return true only when the whole file is on disk under {@code path}.
      */
     public boolean start(String url, String path, String userAgent, String referer) {
+        return start(url, path, userAgent, referer, "");
+    }
+
+    /**
+     * Same transfer, with the segment state kept at {@code statePath} instead of
+     * next to the partial file, so the job store owns it and a cleanup of the
+     * job folder cannot lose the resume information.
+     */
+    public boolean start(String url, String path, String userAgent, String referer,
+                         String statePath) {
         if (running) {
             error = "التحميل شغال بالفعل";
             return false;
@@ -127,7 +137,8 @@ public final class NativeDownloader {
         this.userAgent = userAgent == null ? "" : userAgent;
         this.referer = referer == null ? "" : referer;
         partFile = new File(path + ".part");
-        stateFile = new File(path + ".part.state");
+        stateFile = (statePath == null || statePath.isEmpty())
+                ? new File(path + ".part.state") : new File(statePath);
         segments.clear();
 
         try {

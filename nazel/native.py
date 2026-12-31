@@ -27,7 +27,7 @@ def _autoclass(name):
     return autoclass(name)
 
 
-def download(url, target, headers=None, progress=None, control=None):
+def download(url, target, headers=None, progress=None, control=None, state_path=None):
     """Download `url` into `target` with the native transfer.
 
     `progress(downloaded, total)` is called while it runs, `control` is the same
@@ -47,7 +47,8 @@ def download(url, target, headers=None, progress=None, control=None):
 
     def run():
         try:
-            outcome["ok"] = bool(job.start(str(url), str(target), user_agent, referer))
+            outcome["ok"] = bool(job.start(str(url), str(target), user_agent, referer,
+                                           str(state_path or "")))
         except Exception as error:  # pragma: no cover - bridge failure
             outcome["error"] = "%s: %s" % (type(error).__name__, error)
         finally:

@@ -31,8 +31,9 @@ class FakeJob:
         self.calls = []
         self.target = ""
 
-    def start(self, url, target, user_agent, referer):
+    def start(self, url, target, user_agent, referer, state_path=""):
         self.calls.append(("start", url, target, user_agent, referer))
+        self.state_path = state_path
         self.target = target
         if self.work:
             threading.Event().wait(self.work)
@@ -161,9 +162,12 @@ class PlainMapTest(TempHomeTest):
         self.assertTrue(subject.scan(URL))
         self.wait_idle(subject)
         calls = []
+        states = []
 
-        def fake_download(url, target, headers=None, progress=None, control=None):
+        def fake_download(url, target, headers=None, progress=None, control=None,
+                          state_path=None):
             calls.append((url, str(target), headers))
+            states.append(state_path)
             Path(target).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)
             if progress:
                 progress(2064, 2064)
@@ -174,8 +178,46 @@ class PlainMapTest(TempHomeTest):
             self.assertTrue(subject.download("18"))
             self.wait_idle(subject)
         self.assertEqual(len(calls), 1)
+        self.assertTrue(str(states[0]).endswith(".parts"),
+                        "the segment state was not put in the job store")
         self.assertEqual(calls[0][0], "https://cdn.example.com/18.mp4")
         self.assertEqual(subject.state.find_row("18")["state"], "done")
         files = sorted(p.name for p in (self.home / "Downloads" / "Nazel").rglob("*")
                        if p.is_file())
         self.assertEqual(files, ["Test.mp4"])
+
+    def test_a_job_still_transfers_after_a_restart_wiped_the_scan(self):
+        FakeYtDlp(info={"id": "vid123", "title": "Test", "formats": WITH_URLS}).install(self)
+        mock.patch.object(engine.muxer, "available", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+        subject = engine.Engine(State())
+        self.assertTrue(subject.scan(URL))
+        self.wait_idle(subject)
+
+        def fake_download(url, target, headers=None, progress=None, control=None,
+                          state_path=None):
+            Path(target).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)
+            return target
+
+        with mock.patch.object(native, "available", return_value=True), \
+                mock.patch.object(native, "download", side_effect=fake_download):
+            self.assertTrue(subject.download("18"))
+            self.wait_idle(subject)
+        job = subject.job_store.list()[-1]
+        self.assertEqual(job["stream"]["url"], "https://cdn.example.com/18.mp4")
+
+        # A fresh process: the scan map is empty, only the job record survives.
+        subject._plain.clear()
+        calls = []
+
+        def recording(url, target, headers=None, progress=None, control=None, state_path=None):
+            calls.append(url)
+            return fake_download(url, target)
+
+        with mock.patch.object(native, "available", return_value=True), \
+                mock.patch.object(native, "download", side_effect=recording):
+            folder = self.home / "restart"
+            folder.mkdir(parents=True, exist_ok=True)
+            subject.fetch(URL, "18", folder, "فيديو", job["id"], 0, 92, {})
+        self.assertEqual(calls, ["https://cdn.example.com/18.mp4"],
+                         "after a restart the job lost the direct URL")
