@@ -26,8 +26,14 @@ html, body {
 body { -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font-family: inherit; }
 .hidden { display: none !important; }
-.nz-new { min-height: 100%; height: 100%; overflow-y: auto; scrollbar-width: none; }
-.nz-new::-webkit-scrollbar { display: none; }
+.nz-new {
+  min-height: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
 
 /*      NEW DESIGN: OLED Monochrome Minimal · Compact Premium
      ========================================================= */
@@ -583,8 +589,10 @@ button, input, select, textarea { font-family: inherit; }
   }
   .nz-btn-row { display: flex; gap: 7px; margin-top: 9px; }
   .nz-btn-full {
-    flex: 1;
+    flex: none;
     height: 34px;
+    padding: 0 14px;
+    line-height: 32px;
     border-radius: 10px;
     border: 1px solid rgba(255,255,255,.10);
     background: rgba(255,255,255,.05);
@@ -787,14 +795,25 @@ button, input, select, textarea { font-family: inherit; }
      OLD DESIGN SNAPSHOT (for honest Before / After comparison)
      ========================================================= */
 
-/* ---------- app shell ---------- */
+/* ---------- app shell ----------
+   The nav sits in the flow at the bottom, not over it, so no row can hide
+   behind it at any scroll position. */
 .screen { display: none; }
 .screen.active { display: flex; }
 
 #screen-download, #screen-downloads, #screen-settings, #screen-player {
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 10px;
-  height: calc(100% - 8px);
+  min-height: 0;
+}
+.nz-nav-wrap {
+  position: static;
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 6px;
+  margin-top: auto;
 }
 
 .nz-stack { gap: 10px; }
@@ -802,7 +821,7 @@ button, input, select, textarea { font-family: inherit; }
 /* progress bars driven by --p */
 .nz-row { --p: 0%; }
 /* the page is RTL: progress fills from the right, not the left */
-.nz-row::before { inset: 0 0 0 auto; }
+.nz-row::before { display: none; }
 .nz-row::after { inset: auto 0 0 auto; }
 .nz-bar { direction: rtl; }
 .nz-row.active::before, .nz-row.paused::before, .nz-row.queued::before { z-index: 0; }
@@ -857,35 +876,38 @@ button, input, select, textarea { font-family: inherit; }
   z-index: 30;
 }
 
-/* nav needs to sit above the content */
-.nz-nav-wrap { position: fixed; }
-.nz-new { padding-bottom: 74px; }
+
 
 /* ---------- landscape: two columns, everything reachable ---------- */
 @media (orientation: landscape) {
-  .nz-new { padding: 6px 14px 62px; font-size: 12px; }
+  .nz-new { padding: 6px 14px 0; font-size: 12px; }
   .nz-header { padding: 2px 2px 8px; }
 
   #screen-download.active {
     display: grid;
     grid-template-columns: minmax(250px, 34%) 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
     gap: 10px;
     align-items: start;
+    overflow: hidden;
   }
   #screen-download > .nz-surface.pad { grid-column: 1; grid-row: 1; }
   #title-strip { grid-column: 1; grid-row: 2; }
   #formats-area {
     grid-column: 2;
     grid-row: 1 / span 2;
+    align-self: stretch;
+    max-height: 100%;
     display: flex;
     flex-direction: column;
     gap: 10px;
     overflow-y: auto;
-    max-height: 100%;
-    padding-bottom: 60px;
+    min-height: 0;
+    padding-bottom: 6px;
     scrollbar-width: none;
   }
+  /* cards keep their content height; the column scrolls instead of squashing them */
+  #formats-area > .nz-surface { flex: 0 0 auto; }
   #formats-area::-webkit-scrollbar { display: none; }
   #formats-area.hidden { display: none !important; }
 
@@ -894,7 +916,8 @@ button, input, select, textarea { font-family: inherit; }
     column-count: 2;
     column-gap: 10px;
     overflow-y: auto;
-    padding-bottom: 60px;
+    min-height: 0;
+    padding-bottom: 4px;
     scrollbar-width: none;
   }
   #screen-downloads.active > .nz-surface,
@@ -905,7 +928,6 @@ button, input, select, textarea { font-family: inherit; }
   #screen-player.active { display: flex; }
   .nz-video-box video { max-height: 54vh; }
 
-  .nz-nav-wrap { bottom: 6px; }
   .nz-floating-nav { padding: 3px; }
   .nz-nav-btn { height: 34px; padding: 0 12px; font-size: 10px; }
 }
