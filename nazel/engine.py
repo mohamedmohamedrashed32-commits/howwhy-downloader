@@ -418,7 +418,8 @@ class Engine:
             row = self._find_row_for_job(job) or {
                 "id": job["format_id"], "audio_id": job["audio_format_id"],
                 "kind": job["kind"]}
-            output = self._produce(job["url"], row, root, job_id, control)
+            output = self._produce(job["url"], row, root, job_id, control,
+                                   job.get("title") or "")
             self._check_control(control)
             self.job_store.update(job_id, percent=95)
             target = storage.publish(output, row["kind"])
@@ -568,13 +569,27 @@ class Engine:
         if control.get("pause"):
             raise PauseRequested()
 
-    def _produce(self, url, row, root, job_id=None, control=None):
+    @staticmethod
+    def _pretty_name(path, name):
+        """Give the finished file the name the user saw on the page."""
+        clean = re.sub(r'[\\/:*?"<>|]+', " ", str(name or "")).strip()[:90]
+        if not clean:
+            return path
+        target, number = path.with_name(clean + path.suffix), 2
+        while target.exists():
+            target = path.with_name("%s (%d)%s" % (clean, number, path.suffix))
+            number += 1
+        path.replace(target)
+        return target
+
+    def _produce(self, url, row, root, job_id=None, control=None, name=""):
         if row["kind"] != "merge":
             if job_id:
                 self.job_store.update(job_id, phase="downloading")
             suffix = "صوت" if row["kind"] == "audio" else "فيديو"
-            return self.fetch(url, row["id"], root / "media", suffix,
-                              job_id, 0, 92, control)
+            produced = self.fetch(url, row["id"], root / "media", suffix,
+                                  job_id, 0, 92, control)
+            return self._pretty_name(produced, name)
         video = self.fetch(url, row["id"], root / "video", "فيديو",
                            job_id, 0, 75, control)
         self._check_control(control or {})
@@ -594,7 +609,7 @@ class Engine:
         output = self._ensure_media(output)
         if job_id:
             self.job_store.update(job_id, phase="complete")
-        return output
+        return self._pretty_name(output, name)
 
     def fetch(self, url, format_id, folder, suffix, job_id, low, high, control=None):
         import yt_dlp
@@ -613,36 +628,40 @@ class Engine:
                 fraction = (data.get("downloaded_bytes") or 0) / total
             elif data.get("fragment_count"):
                 fraction = (data.get("fragment_index") or 0) / data["fragment_count"]
+            downloaded = int(data.get("downloaded_bytes") or 0)
+            now = time.monotonic()
             if fraction is not None:
                 best[0] = max(best[0], low + min(1.0, fraction) * (high - low))
-                downloaded = int(data.get("downloaded_bytes") or 0)
-                now = time.monotonic()
-                if not sample["time"]:
-                    sample["time"], sample["bytes"] = now, downloaded
-                elif now - sample["time"] >= 0.5:
-                    instant = max(0.0, (downloaded - sample["bytes"]) / (now - sample["time"]))
-                    sample["speed"] = (instant if not sample["speed"]
-                                       else sample["speed"] * 0.6 + instant * 0.4)
-                    sample["time"], sample["bytes"] = now, downloaded
-                if job_id:
-                    self.job_store.update(job_id, percent=int(best[0]),
-                                          bytes=downloaded, speed=int(sample["speed"]))
-                    job = self.job_store.get(job_id)
-                    self._set_job_row(job, percent=int(best[0]))
-                    with self._lock:
-                        self.state.update(progress=self._aggregate_locked())
-                else:
-                    self.state.set_progress(format_id, best[0])
-                if config.IS_ANDROID:
-                    if now - last_notification[0] >= 1.0 or fraction >= 1.0:
-                        last_notification[0] = now
-                        self.sync_notifications()
+            if not sample["time"]:
+                sample["time"], sample["bytes"] = now, downloaded
+            elif now - sample["time"] >= 0.5:
+                instant = max(0.0, (downloaded - sample["bytes"]) / (now - sample["time"]))
+                sample["speed"] = (instant if not sample["speed"]
+                                   else sample["speed"] * 0.6 + instant * 0.4)
+                sample["time"], sample["bytes"] = now, downloaded
+            if job_id:
+                self.job_store.update(job_id, percent=int(best[0]),
+                                      bytes=downloaded, speed=int(sample["speed"]))
+                job = self.job_store.get(job_id)
+                self._set_job_row(job, percent=int(best[0]))
+                with self._lock:
+                    self.state.update(progress=self._aggregate_locked())
+            else:
+                self.state.set_progress(format_id, best[0])
+            # Streams without a total never report a fraction; the notification
+            # must still move, so it is driven by time and bytes, not by percent.
+            if config.IS_ANDROID and (now - last_notification[0] >= 1.0 or fraction == 1.0):
+                last_notification[0] = now
+                self.sync_notifications()
 
         def select(context):
             return (f for f in context.get("formats", [])
                     if str(f.get("format_id")) == str(format_id))
 
-        template = "%(title).100B [%(id).40B] (" + suffix + ").%(ext)s"
+        # The file name must not depend on the page title: a title that changes
+        # between attempts (view counters, live streams) would make yt-dlp miss
+        # the existing .part file and start the transfer over.
+        template = "%(id).40B [" + str(format_id) + "] (" + suffix + ").%(ext)s"
         opts = self.options(url, outtmpl=str(folder / template), format=select,
                             progress_hooks=[progress])
         with yt_dlp.YoutubeDL(opts) as ydl:

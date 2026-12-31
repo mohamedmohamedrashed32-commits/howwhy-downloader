@@ -72,7 +72,7 @@ class EngineTest(TempHomeTest):
         self.assertTrue(self.engine.download("140"))
         self.wait_idle(self.engine)
         self.assertEqual(state.find_row("140")["state"], "done")
-        self.assertEqual(self.outputs(), ["Test [tst] (صوت).m4a"])
+        self.assertEqual(self.outputs(), ["Test.m4a"])
         self.assertEqual(self.ytdlp.picked, ["140"])
         self.assertEqual(list((self.home / "app" / "staging").iterdir()), [])
 
@@ -85,7 +85,7 @@ class EngineTest(TempHomeTest):
             self.engine.download("137")
             self.wait_idle(self.engine)
         self.assertEqual(self.ytdlp.picked, ["137", "140"])
-        self.assertEqual(self.outputs(), ["Test [tst].mp4"])
+        self.assertEqual(self.outputs(), ["Test.mp4"])
 
     def test_job_records_speed_and_never_says_merge(self):
         state = self.scanned()
@@ -374,6 +374,27 @@ class EngineTest(TempHomeTest):
         junk.write_bytes(b"<html>not media</html>" * 100)
         with self.assertRaises(OSError):
             self.engine._ensure_media(junk)
+
+    def test_a_stream_without_a_total_still_updates_the_notification(self):
+        """HLS reports no total bytes, so the percent never moves; time must."""
+        state = self.scanned()
+        with mock.patch.object(config, "IS_ANDROID", True), \
+             mock.patch.object(engine.Engine, "sync_notifications") as synced:
+            self.assertTrue(self.engine.download("140"))
+            self.wait_idle(self.engine)
+            hook = self.ytdlp.options[-1]["progress_hooks"][0]
+            hook({"status": "downloading", "downloaded_bytes": 4096,
+                  "fragment_index": 3, "fragment_count": 10})
+        self.assertTrue(synced.called)
+
+    def test_the_download_name_does_not_depend_on_the_page_title(self):
+        """A title that changes between attempts must not restart a resume."""
+        state = self.scanned()
+        self.assertTrue(self.engine.download("140"))
+        self.wait_idle(self.engine)
+        template = self.ytdlp.options[-1]["outtmpl"]
+        self.assertNotIn("%(title)", template)
+        self.assertIn("140", template)
 
     def test_options(self):
         opts = self.make().options(URL)

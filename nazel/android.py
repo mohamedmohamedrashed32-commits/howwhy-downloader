@@ -266,6 +266,7 @@ def _job_notification(job):
         parts.append(size)
     builder.setContentTitle(str(job.get("title") or "نازل")[:60])
     builder.setContentText(" · ".join(parts))
+    builder.setSubText("%d%%" % percent)
     builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
     builder.setOnlyAlertOnce(True)
     builder.setOngoing(True)
@@ -290,6 +291,7 @@ def _finished_notification(job):
                 str(job.get("state")), "جاهز")
     builder.setContentTitle(str(job.get("title") or "نازل")[:60])
     builder.setContentText(text)
+    builder.setSubText("%d%%" % max(0, min(100, int(job.get("percent") or 0))))
     builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
     builder.setOnlyAlertOnce(True)
     builder.setOngoing(False)
@@ -410,13 +412,18 @@ def share_content_uri(uri, mime="*/*"):
         raise OSError("Android context is not ready")
     Intent = _autoclass("android.content.Intent")
     Uri = _autoclass("android.net.Uri")
-    intent = Intent(Intent.ACTION_SEND)
+    Intent_ = Intent
+    ClipData = _autoclass("android.content.ClipData")
+    parsed = Uri.parse(str(uri))
+    intent = Intent_(Intent_.ACTION_SEND)
     intent.setType(str(mime or "*/*"))
-    intent.putExtra(Intent.EXTRA_STREAM, Uri.parse(str(uri)))
-    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    chooser = Intent.createChooser(intent, "مشاركة الملف")
-    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    _context.startActivity(chooser)
+    intent.putExtra(Intent_.EXTRA_STREAM, parsed)
+    intent.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
+    intent.setClipData(ClipData.newRawUri("", parsed))
+    chooser = Intent_.createChooser(intent, "مشاركة الملف")
+    chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
+    chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
+    (_service or _context).startActivity(chooser)
 
 
 def get_shared_text():
@@ -499,7 +506,9 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
     values.put("mime_type", MIME.get(source.suffix.lower())
                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
     values.put("relative_path", relative_path)
-    values.put("is_pending", "1")
+    # MediaStore declares is_pending as INTEGER; a String value can be rejected.
+    Integer = _autoclass("java.lang.Integer")
+    values.put("is_pending", Integer.valueOf(1))
     uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
     if uri is None:
         raise OSError("Android could not create a file in Downloads")
@@ -510,7 +519,7 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
         with os.fdopen(descriptor.detachFd(), "wb") as target, source.open("rb") as stream:
             shutil.copyfileobj(stream, target, 1024 * 1024)
         values.clear()
-        values.put("is_pending", "0")
+        values.put("is_pending", Integer.valueOf(0))
         if resolver.update(uri, values, None, None) != 1:
             raise OSError("Android could not finish publishing the download")
         display_name = source.name

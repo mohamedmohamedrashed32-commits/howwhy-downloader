@@ -100,6 +100,24 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        try:
+            self._get()
+        finally:
+            self._detach()
+
+    def do_POST(self):
+        try:
+            self._post()
+        finally:
+            self._detach()
+
+    @staticmethod
+    def _detach():
+        """This handler runs on its own thread; Java must be detached on exit."""
+        if config.IS_ANDROID:
+            android.detach_thread()
+
+    def _get(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         if url.path == "/boot":
@@ -228,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return payload if isinstance(payload, dict) else None
 
-    def do_POST(self):
+    def _post(self):
         if not self._authorised():
             return self._refuse()
         payload = self._body()

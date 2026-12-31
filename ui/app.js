@@ -331,13 +331,28 @@
         }
         confirmRow.appendChild(keepLabel);
         var armed = false;
-        function disarm() { armed = false; remove.textContent = 'حذف'; confirmRow.classList.add('hidden'); }
+        function disarm() {
+          armed = false;
+          armedDelete = null;
+          remove.textContent = 'حذف';
+          confirmRow.classList.add('hidden');
+        }
+        if (armedDelete && armedDelete.id === record.id) {
+          armed = true;
+          remove.textContent = 'متأكد؟';
+          confirmRow.classList.remove('hidden');
+          keepBox.checked = armedDelete.keep;
+        }
+        keepBox.addEventListener('change', function () {
+          if (armedDelete) { armedDelete.keep = keepBox.checked; }
+        });
         remove.addEventListener('click', function () {
           if (!armed) {
             armed = true;
+            armedDelete = {id: record.id, keep: keepBox.checked};
             remove.textContent = 'متأكد؟';
             confirmRow.classList.remove('hidden');
-            window.setTimeout(function () { if (armed) { disarm(); } }, 8000);
+            window.setTimeout(function () { if (armed) { disarm(); } }, 15000);
             return;
           }
           remove.disabled = true;
@@ -355,6 +370,7 @@
   }
 
   var playerRecord = null;
+  var armedDelete = null;
 
   function openPlayer(record) {
     playerRecord = record;

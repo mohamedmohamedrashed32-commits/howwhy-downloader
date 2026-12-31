@@ -117,7 +117,11 @@ class AndroidTest(TempHomeTest):
         intent.putExtra.assert_called_once()
         intent_class = fake.get("android.content.Intent")
         intent.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
-        intent_class.createChooser.return_value.addFlags.assert_called_with(intent_class.FLAG_ACTIVITY_NEW_TASK)
+        chooser = intent_class.createChooser.return_value
+        chooser.addFlags.assert_any_call(intent_class.FLAG_ACTIVITY_NEW_TASK)
+        chooser.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
+        clip = fake.get("android.content.ClipData")
+        clip.newRawUri.assert_called_once()
         fake.get("org.kivy.android.PythonService").mService.startActivity.assert_called_once()
 
     def test_incoming_share_text_is_extracted_from_activity_intent(self):
@@ -140,6 +144,26 @@ class AndroidTest(TempHomeTest):
         android.save_to_downloads(source, "audio", "MyClips")
         values = resolver.insert.call_args[0][1]
         self.assertIn("MyClips/Audio/", str(values.put.call_args_list))
+
+    def test_is_pending_is_written_as_an_integer(self):
+        """MediaStore declares is_pending INTEGER; a String value can be refused."""
+        fake = self.java(in_service=True)
+        resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        resolver.update.return_value = 1
+        source = self.home / "clip.mp4"
+        source.write_bytes(b"movie")
+        android.save_to_downloads(source, "video", "Nazel")
+        values = resolver.insert.call_args[0][1]
+        pending = [call for call in values.put.call_args_list if call[0][0] == "is_pending"]
+        self.assertTrue(pending)
+        for call in pending:
+            self.assertNotIsInstance(call[0][1], str)
+        Integer = fake.get("java.lang.Integer")
+        Integer.valueOf.assert_any_call(1)
+        Integer.valueOf.assert_any_call(0)
 
     def test_failed_save_removes_the_pending_entry(self):
         fake = self.java(in_service=True)
