@@ -178,6 +178,7 @@ class Engine:
         return info, formats.build_rows(found, muxer.available())
 
     def _scan(self, url, epoch):
+        started = time.monotonic()
         try:
             with self._extract_lock:
                 info, rows = self._extract(url)
@@ -203,6 +204,8 @@ class Engine:
                 if current:
                     self._scan_running = False
                 busy = bool(self._scan_running or self._active or self._queue)
+            log("milestone scan-done %.3f took=%.3f current=%s"
+                % (time.monotonic(), time.monotonic() - started, current))
             if current:
                 self.state.update(scan_running=False, busy=busy)
             self.state.save()

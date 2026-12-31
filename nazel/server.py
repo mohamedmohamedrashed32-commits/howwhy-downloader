@@ -216,6 +216,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"saved": cookies.save(engine.state, str(payload.get("text", "")))})
         if path == "/api/cookies/clear":
             return self._json({"cleared": cookies.clear(engine.state)})
+        if path in ("/api/downloads/open", "/api/downloads/share", "/api/downloads/delete"):
+            # Diagnostics: shows whether a tap reached the service at all.
+            log("downloads request %s" % path.rsplit("/", 1)[1])
         if path == "/api/downloads/open":
             record = downloads.get(str(payload.get("id", "")))
             if record is None:
@@ -239,6 +242,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not target.is_file():
                         raise OSError("الملف اتمسح من خارج التطبيق")
                     webbrowser.open(target.resolve().as_uri())
+                log("downloads open: no exception")
                 return self._json({"opened": True})
             except Exception as error:
                 log("open download failed: %r" % (error,))
@@ -257,6 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                     android.share_content_uri(record["uri"], record.get("mime", "*/*"))
                 else:
                     return self._json({"shared": False, "error": "المشاركة متاحة على أندرويد فقط"})
+                log("downloads share: no exception")
                 return self._json({"shared": True})
             except Exception as error:
                 log("share download failed: %r" % (error,))
@@ -275,6 +280,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
                     target.unlink()
                 downloads.remove(record["id"])
+                log("downloads delete: done")
                 return self._json({"deleted": True})
             except Exception as error:
                 log("delete download failed: %r" % (error,))

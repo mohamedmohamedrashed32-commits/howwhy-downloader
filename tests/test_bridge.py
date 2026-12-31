@@ -81,6 +81,16 @@ class BridgeTest(TempHomeTest):
             page.wait_for_timeout(1500)
             self.assertLessEqual(len(polls) - before, 1)
 
+            # Rows update in place while they are on screen.
+            node = page.query_selector(GO)
+            state.set_row("137", state="active", percent=37)
+            page.wait_for_function("document.querySelector('%s').textContent === '37%%'" % GO)
+            self.assertTrue(node.evaluate("n => n.isConnected"), "row was rebuilt")
+            state.set_row("137", state="done", percent=100)
+            page.wait_for_function("document.querySelector('%s').textContent === 'تم'" % GO)
+            state.set_row("137", state="idle", percent=0)
+            page.wait_for_function("document.querySelector('%s').textContent !== 'تم'" % GO)
+
             page.click(GO)
             self.assertTrue(got.wait(5))
             self.assertEqual(tapped, ["137"])
