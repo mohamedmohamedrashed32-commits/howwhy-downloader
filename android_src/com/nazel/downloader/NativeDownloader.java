@@ -606,6 +606,42 @@ public final class NativeDownloader {
         }
     }
 
+    /**
+     * True when the saved state describes the same file this transfer wants.
+     *
+     * <p>The URL itself is the wrong test: a media URL is signed, and reading
+     * the page again hands back the same file under a new signature, so a
+     * ninety-percent download would start over. What identifies the file is the
+     * endpoint, the total size and the ETag - the last two are compared by the
+     * caller. When the server gives no ETag at all, the URL is the only identity
+     * there is, and then it still has to match exactly.
+     */
+    private boolean sameFile(String saved) {
+        if (saved.equals(url)) {
+            return true;
+        }
+        String before = endpoint(saved);
+        if (before.isEmpty() || !before.equals(endpoint(url))) {
+            return false;
+        }
+        return !"-".equals(tag);
+    }
+
+    /** Host and path of a URL: the parts a fresh signature does not change. */
+    private static String endpoint(String value) {
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            String host = uri.getHost();
+            if (host == null) {
+                return "";
+            }
+            String path = uri.getPath();
+            return host + (path == null ? "" : path);
+        } catch (Exception invalid) {
+            return "";
+        }
+    }
+
     private List<Segment> loadState(Probe probe) {
         if (stateFile == null || !stateFile.isFile()) {
             return null;
@@ -644,7 +680,7 @@ public final class NativeDownloader {
             }
             reader.close();
             reader = null;
-            if (!savedUrl.equals(url) || saved.isEmpty()) {
+            if (saved.isEmpty() || !sameFile(savedUrl)) {
                 return null;
             }
             if (savedTotal > 0L && probe.total > 0L && savedTotal != probe.total) {

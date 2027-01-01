@@ -119,6 +119,18 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("MAX_POLL_FAILURES", script)
         self.assertIn("pollFailures", script)
 
+    def test_a_rotated_url_keeps_the_partial_it_resumes_from(self):
+        from tests.support import ROOT
+        native = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                  / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertNotIn("!savedUrl.equals(url)", native,
+                         "an exact URL match threw away a good partial after a re-read")
+        self.assertIn("sameFile(savedUrl)", native)
+        self.assertIn("private static String endpoint(String value)", native)
+        self.assertIn("return !\"-\".equals(tag);", native,
+                      "with no ETag the URL is the only identity there is")
+        self.assertIn("savedTotal != probe.total", native)
+
     def test_the_java_side_writes_the_same_log_lines_as_python(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
