@@ -329,4 +329,14 @@ def is_transient_network_error(error):
         # A body that stopped short is a cut connection, not a bad link: the
         # job pauses with its .part instead of failing and losing the bytes.
         "incomplete", "ناقص",
+        # The native downloader says it in Arabic, and its words are the only
+        # thing the row gets: "the network cut the download", "the file did not
+        # come down whole". Without them a cut transfer counted as a bad link
+        # and the retry threw the bytes away.
+        "الشبكة", "قطعت التحميل", "مانزلش", "كامل",
+        # Java's own wordings: the exception class with no sentence after it,
+        # a connect that never opened (no word "connection" in it), a route
+        # the phone does not have, and a server that timed out on purpose.
+        "unknownhost", "unable to resolve", "failed to connect", "could not connect",
+        "no route to host", "error 408", "http 408",
     ))

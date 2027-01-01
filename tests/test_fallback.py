@@ -79,6 +79,22 @@ class NetworkClassificationTest(unittest.TestCase):
         self.assertIn("مفيش اتصال بالإنترنت", line)
         self.assertIn("Name or service not known", line, "the real cause stays visible")
 
+    def test_the_native_downloader_s_words_are_a_network_problem(self):
+        from nazel import queue
+        for text in ("الشبكة قطعت التحميل",
+                     "الملف مانزلش كامل",
+                     "الملف مانزلش كامل أو حجمه غير صالح"):
+            self.assertTrue(queue.is_transient_network_error(OSError(text)), text)
+
+    def test_java_s_own_wordings_count_too(self):
+        from nazel import queue
+        for text in ("java.net.UnknownHostException",
+                     "java.net.ConnectException: failed to connect to r1.googlevideo.com/142.250.1.1:443",
+                     "could not connect to the server",
+                     "java.net.NoRouteToHostException: No route to host",
+                     "HTTP Error 408: Request Timeout"):
+            self.assertTrue(queue.is_transient_network_error(OSError(text)), text)
+
     def test_a_bad_link_is_still_not_a_network_problem(self):
         from nazel import queue
         self.assertFalse(queue.is_transient_network_error(
