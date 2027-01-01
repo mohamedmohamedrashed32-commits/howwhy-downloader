@@ -377,6 +377,10 @@ class Engine:
         return (sum(int(job["percent"] or 0) for job in running) / len(running)
                 if running else 0.0)
 
+    # ----- the queue, reached through the engine
+    # The server, the notification receiver and the tests all drive the queue
+    # through the engine, so these stay as one-line delegations. The queue never
+    # calls back into them; it holds what it needs directly.
     def _dispatch_locked(self):
         return self.runner.dispatch_locked()
 
