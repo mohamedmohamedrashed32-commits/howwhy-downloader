@@ -45,10 +45,14 @@ def options(engine, url, **extra):
         opts["cookiefile"] = str(cookies.path())
     runtime = js_runtime()
     if runtime:
-        opts["js_runtimes"] = "quickjs:" + runtime
+        # yt-dlp wants a dict of {runtime: {config}}: a plain "quickjs:/path"
+        # string raises ValueError at construction, which took every yt-dlp scan
+        # down to the fallback path without saying so.
+        opts["js_runtimes"] = {"quickjs": {"path": runtime}}
     if not _RUNTIME_LOGGED[0]:
         _RUNTIME_LOGGED[0] = True
-        log("js runtime: %s" % (("quickjs:" + runtime) if runtime else "none, yt-dlp default path"))
+        log("js runtime: %s" % (("quickjs at " + runtime) if runtime
+                                else "none, yt-dlp default path"))
     opts.update(sites.ydl_options(url))
     opts.update(extra)
     return opts

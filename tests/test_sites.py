@@ -107,7 +107,29 @@ class JsRuntimeTest(unittest.TestCase):
         from nazel import extract
         with mock.patch.object(extract, "js_runtime", return_value="/data/lib/libqjs.so"):
             opts = extract.options(mock.Mock(), "https://www.youtube.com/watch?v=x")
-        self.assertEqual(opts["js_runtimes"], "quickjs:/data/lib/libqjs.so")
+        self.assertEqual(opts["js_runtimes"],
+                         {"quickjs": {"path": "/data/lib/libqjs.so"}},
+                         "yt-dlp raises on a string; it wants {runtime: {config}}")
+
+    def test_yt_dlp_accepts_the_runtime_setting(self):
+        """The shape is yt-dlp's to define: run its own validator over ours."""
+        import yt_dlp
+        from nazel import extract
+
+        class Probe:
+            _clean_js_runtimes = yt_dlp.YoutubeDL._clean_js_runtimes
+
+            def __init__(self):
+                self.warnings = []
+
+            def report_warning(self, message, only_once=False):
+                self.warnings.append(message)
+
+        with mock.patch.object(extract, "js_runtime", return_value="/data/lib/libqjs.so"):
+            opts = extract.options(mock.Mock(), "https://www.youtube.com/watch?v=x")
+        probe = Probe()
+        probe._clean_js_runtimes(dict(opts["js_runtimes"]))
+        self.assertEqual(probe.warnings, [], "yt-dlp did not recognise the runtime")
 
     def test_the_runtime_is_only_used_on_android(self):
         from nazel import android, config, extract
