@@ -90,8 +90,17 @@ def app_class(name):
     name = str(name)
     resolved = _app_classes.get(name)
     if resolved is None:
-        Class = _autoclass("java.lang.Class")
-        resolved = Class.forName(name, True, _loader)
+        # Through the loader, not Class.forName(name, boolean, loader): pyjnius
+        # could not match a Python True to that overload on the phone and the
+        # whole transfer failed with "No static methods called forName". The
+        # loader answers the same question with a plain String argument, and it
+        # is still the app's own loader, which is the part that matters on a
+        # worker thread.
+        try:
+            resolved = _loader.loadClass(name)
+        except Exception as error:
+            log("app class: the app loader did not find %s (%r)" % (name, error))
+            resolved = _autoclass("java.lang.Class").forName(name)
         _app_classes[name] = resolved
     return resolved
 
