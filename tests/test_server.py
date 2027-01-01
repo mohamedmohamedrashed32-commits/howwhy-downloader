@@ -382,7 +382,8 @@ class ServerTest(TempHomeTest):
                                             "default_quality": "720", "wifi_only": True})
         self.assertTrue(saved["saved"])
         self.assertEqual(saved["settings"], {"max_workers": 4, "download_folder": "Clips",
-                                             "default_quality": "720", "wifi_only": True})
+                                             "default_quality": "720", "wifi_only": True,
+                                             "ytdlp_version": saved["settings"]["ytdlp_version"]})
         self.assertEqual(json.load(self.open("/api/settings")), saved["settings"])
         self.assert_status(403, "/api/settings", cookie=False, data=b'{}',
                            headers={"Content-Type":"application/json"})
