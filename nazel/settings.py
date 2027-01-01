@@ -6,7 +6,12 @@ from . import files
 
 FILE = "settings.json"
 _LOCK = threading.RLock()
-DEFAULTS = {"max_workers": 2, "download_folder": "Nazel"}
+DEFAULTS = {"max_workers": 2, "download_folder": "Nazel",
+            "default_quality": "best", "wifi_only": False}
+# The quality the page badges as the one to take. "best" is the balance the app
+# always picked (closest to 1080p), "highest" is the tallest the page offers,
+# a number aims at that height, "lowest" takes the smallest file.
+QUALITY_CHOICES = ("best", "highest", "2160", "1440", "1080", "720", "480", "lowest")
 # What a FAT32/sdcardfs volume refuses, and what Android's file providers
 # refuse: a name with one of these fails only after the whole download is done.
 FORBIDDEN = '<>:"|?*'
@@ -45,10 +50,16 @@ def get():
             folder = _clean_folder(data.get("download_folder", DEFAULTS["download_folder"]))
         except ValueError:
             folder = DEFAULTS["download_folder"]
-        return {"max_workers": workers, "download_folder": folder}
+        quality = str(data.get("default_quality") or DEFAULTS["default_quality"])
+        if quality not in QUALITY_CHOICES:
+            quality = DEFAULTS["default_quality"]
+        wifi_only = data.get("wifi_only", DEFAULTS["wifi_only"])
+        wifi_only = wifi_only if isinstance(wifi_only, bool) else DEFAULTS["wifi_only"]
+        return {"max_workers": workers, "download_folder": folder,
+                "default_quality": quality, "wifi_only": wifi_only}
 
 
-def update(max_workers=None, download_folder=None):
+def update(max_workers=None, download_folder=None, default_quality=None, wifi_only=None):
     with _LOCK:
         current = get()
         if max_workers is not None:
@@ -61,5 +72,12 @@ def update(max_workers=None, download_folder=None):
             current["max_workers"] = value
         if download_folder is not None:
             current["download_folder"] = _clean_folder(download_folder)
+        if default_quality is not None:
+            quality = str(default_quality)
+            if quality not in QUALITY_CHOICES:
+                raise ValueError("جودة غير معروفة")
+            current["default_quality"] = quality
+        if wifi_only is not None:
+            current["wifi_only"] = bool(wifi_only)
         files.write_private(FILE, json.dumps(current, ensure_ascii=False))
         return current

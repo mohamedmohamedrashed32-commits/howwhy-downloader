@@ -346,7 +346,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"accepted": engine.scan(str(payload.get("url", "")))})
         if path == "/api/settings":
             try:
-                result = settings.update(payload.get("max_workers"), payload.get("download_folder"))
+                result = settings.update(payload.get("max_workers"),
+                                         payload.get("download_folder"),
+                                         payload.get("default_quality"),
+                                         payload.get("wifi_only"))
                 # A raised limit is meant to start the queued jobs now, not
                 # when the next download finishes.
                 with engine._lock:

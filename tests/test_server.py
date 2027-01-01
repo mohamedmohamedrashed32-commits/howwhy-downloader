@@ -365,9 +365,11 @@ class ServerTest(TempHomeTest):
                            headers={"Content-Type":"application/json"})
 
     def test_settings_route_is_protected_and_persists_values(self):
-        saved = self.post("/api/settings", {"max_workers": 4, "download_folder": "Clips"})
+        saved = self.post("/api/settings", {"max_workers": 4, "download_folder": "Clips",
+                                            "default_quality": "720", "wifi_only": True})
         self.assertTrue(saved["saved"])
-        self.assertEqual(saved["settings"], {"max_workers": 4, "download_folder": "Clips"})
+        self.assertEqual(saved["settings"], {"max_workers": 4, "download_folder": "Clips",
+                                             "default_quality": "720", "wifi_only": True})
         self.assertEqual(json.load(self.open("/api/settings")), saved["settings"])
         self.assert_status(403, "/api/settings", cookie=False, data=b'{}',
                            headers={"Content-Type":"application/json"})

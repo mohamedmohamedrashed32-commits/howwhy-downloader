@@ -6,9 +6,11 @@ from nazel import settings
 
 class SettingsTest(TempHomeTest):
     def test_defaults_and_persistence(self):
-        self.assertEqual(settings.get(), {"max_workers": 2, "download_folder": "Nazel"})
+        self.assertEqual(settings.get(), {"max_workers": 2, "download_folder": "Nazel",
+                                          "default_quality": "best", "wifi_only": False})
         saved = settings.update(4, "My Clips/2026")
-        self.assertEqual(saved, {"max_workers": 4, "download_folder": "My Clips/2026"})
+        self.assertEqual(saved, {"max_workers": 4, "download_folder": "My Clips/2026",
+                                 "default_quality": "best", "wifi_only": False})
         self.assertEqual(settings.get(), saved)
 
     def test_worker_count_is_limited_to_one_through_four(self):
@@ -31,6 +33,16 @@ class SettingsTest(TempHomeTest):
         for raw in ("[1, 2]", "5", '"Nazel"', "null"):
             files.write_private(settings.FILE, raw)
             self.assertEqual(settings.get(), settings.DEFAULTS)
+
+    def test_the_default_quality_is_one_of_the_known_choices(self):
+        self.assertEqual(settings.update(default_quality="720")["default_quality"], "720")
+        for bad in ("9999", "", "high"):
+            with self.assertRaises(ValueError):
+                settings.update(default_quality=bad)
+
+    def test_wifi_only_is_a_switch(self):
+        self.assertTrue(settings.update(wifi_only=True)["wifi_only"])
+        self.assertFalse(settings.update(wifi_only=False)["wifi_only"])
 
     def test_folder_traversal_is_rejected(self):
         for value in ("../Other", "Nazel/../../Other", "C:/private"):

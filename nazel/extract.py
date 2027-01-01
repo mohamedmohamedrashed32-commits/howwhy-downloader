@@ -6,7 +6,7 @@ file or knows about the queue: the engine owns both.
 """
 import yt_dlp
 
-from . import cookies as cookie_jar, formats, muxer, sites
+from . import cookies as cookie_jar, formats, muxer, settings, sites
 from .logs import MediaLogger, log, log_exception
 from .transfer import probe_size
 
@@ -143,7 +143,8 @@ def page(engine, url):
         "duration": int(info.get("duration") or quick.get("duration") or 0),
         "formats": merged,
     }
-    rows = formats.build_rows(merged, muxer.available(), result["duration"])
+    rows = formats.build_rows(merged, muxer.available(), result["duration"],
+                              settings.get()["default_quality"])
     return result, fill_sizes(engine, rows)
 
 
@@ -158,7 +159,8 @@ def fallback(engine, url):
             "via": "fallback",
         }
     duration = int(info.get("duration") or 0)
-    return info, formats.build_rows(info.get("formats") or [], muxer.available(), duration)
+    return info, formats.build_rows(info.get("formats") or [], muxer.available(), duration,
+                                    settings.get()["default_quality"])
 
 
 def refresh(engine, url, format_id, job_id=None):

@@ -185,15 +185,30 @@ def _one_per_quality(rows):
     return [kept[key] for key in order]
 
 
-def _recommended(rows):
-    """The best balance: closest to 1080p, the higher one on a tie."""
+def _recommended(rows, quality="best"):
+    """The row the page badges: the user's own default, or the best balance.
+
+    "best" keeps the rule the app has always used: closest to 1080p, the higher
+    one on a tie. "highest", a height, and "lowest" are the other choices.
+    """
     if not rows:
         return None
-    return max(rows, key=lambda r: (-abs((r.get("height") or 0) - SWEET_SPOT_HEIGHT),
+    if quality == "lowest":
+        return min(rows, key=lambda r: (r.get("height") or 0, r.get("size") or 0))
+    if quality == "highest":
+        return max(rows, key=lambda r: (r.get("height") or 0, r.get("size") or 0))
+    if quality == "best":
+        target = SWEET_SPOT_HEIGHT
+    else:
+        try:
+            target = int(quality)
+        except (TypeError, ValueError):
+            target = SWEET_SPOT_HEIGHT
+    return max(rows, key=lambda r: (-abs((r.get("height") or 0) - target),
                                     r.get("height") or 0, r.get("size") or 0))
 
 
-def build_rows(formats, allow_merge, duration=0):
+def build_rows(formats, allow_merge, duration=0, quality="best"):
     """Video rows (always with sound) first, then audio rows."""
     merge_audio = merge_audio_track(formats) if allow_merge else None
     video_rows, audio_rows, seen, hidden = [], [], set(), {}
@@ -224,7 +239,7 @@ def build_rows(formats, allow_merge, duration=0):
             len(video) + len(audio),
             sum(hidden.values()),
             ", ".join("%s: %d" % item for item in sorted(hidden.items()))))
-    best = _recommended(video)
+    best = _recommended(video, quality)
     if best is not None:
         best["recommended"] = True
         video = [best] + [row for row in video if row is not best]
