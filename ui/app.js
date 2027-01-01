@@ -308,6 +308,16 @@
     }).catch(function () {});
   }
 
+  function formatDuration(seconds) {
+    var total = Math.max(0, Math.round(Number(seconds) || 0));
+    var minutes = Math.floor(total / 60);
+    var rest = total % 60;
+    if (minutes >= 60) {
+      return Math.floor(minutes / 60) + ':' + ('0' + (minutes % 60)).slice(-2) + ':' + ('0' + rest).slice(-2);
+    }
+    return minutes + ':' + ('0' + rest).slice(-2);
+  }
+
   function formatSize(bytes) {
     if (!bytes) { return 'حجم غير متاح'; }
     var units = ['بايت','ك.بايت','م.بايت','ج.بايت']; var value = bytes; var index = 0;
@@ -523,6 +533,55 @@
   $('url-clear').addEventListener('click', function () {
     window.clearTimeout(inputTimer); $('url').value = ''; updateUrl(''); $('url').focus();
   });
+  /* ---------- search ---------- */
+  function searchResults(items) {
+    var box = $('search-results');
+    box.innerHTML = '';
+    if (!items || !items.length) {
+      box.classList.add('hidden');
+      setText($('feedback'), 'مفيش نتايج. جرّب كلمة تانية.');
+      return;
+    }
+    items.forEach(function (item) {
+      var button = document.createElement('button');
+      button.className = 'nz-search-item';
+      var meta = document.createElement('span');
+      meta.className = 'nz-search-meta';
+      var title = document.createElement('strong');
+      title.textContent = item.title;
+      var sub = document.createElement('small');
+      sub.textContent = [item.channel, item.duration ? formatDuration(item.duration) : '']
+        .filter(Boolean).join(' · ');
+      meta.appendChild(title); meta.appendChild(sub);
+      button.appendChild(meta);
+      button.addEventListener('click', function () {
+        $('url').value = item.url;
+        box.classList.add('hidden');
+        setText($('feedback'), '');
+        updateUrl(item.url);
+        scan();
+      });
+      box.appendChild(button);
+    });
+    box.classList.remove('hidden');
+    setText($('feedback'), '');
+  }
+
+  function runSearch() {
+    var query = $('search').value.trim();
+    if (!query) { return; }
+    setText($('feedback'), 'بيدوّر...');
+    post('/api/search', {query: query}).then(function (data) {
+      if (data.error) { setText($('feedback'), data.error); return; }
+      searchResults(data.results);
+    }).catch(function () { setText($('feedback'), 'البحث ماردّش. جرّب تاني.'); });
+  }
+
+  $('search-go').addEventListener('click', runSearch);
+  $('search').addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') { event.preventDefault(); runSearch(); }
+  });
+
   $('cookie-save').addEventListener('click', function () {
     post('/api/cookies', {text:$('cookie-text').value}).then(function (result) {
       setText($('settings-feedback'), result.saved ? 'تم حفظ الكوكيز على الجهاز.' : (result.error || 'مقدرتش أحفظ الكوكيز.'));

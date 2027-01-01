@@ -96,6 +96,26 @@ class ServerTest(TempHomeTest):
         self.assertFalse(result["played"])
         self.assertIn("أندرويد", result["error"])
 
+    def test_search_returns_links_the_page_can_pick(self):
+        from nazel import search
+        found = [{"url": "https://youtu.be/x", "title": "T", "channel": "C",
+                  "duration": 61, "thumbnail": ""}]
+        with mock.patch.object(search, "results", return_value=found):
+            result = self.post("/api/search", {"query": "anything"})
+        self.assertEqual(result["results"], found)
+
+    def test_search_that_returns_nothing_is_not_an_error(self):
+        from nazel import search
+        with mock.patch.object(search, "results", return_value=[]):
+            result = self.post("/api/search", {"query": "zzzz"})
+        self.assertEqual(result["results"], [])
+        self.assertNotIn("error", result)
+
+    def test_the_download_screen_offers_search(self):
+        page = self.open("/").read().decode()
+        self.assertIn('id="search"', page)
+        self.assertIn("أو ابحث بالاسم", page)
+
     def test_the_log_export_writes_a_file_off_the_phone(self):
         result = self.post("/api/logs", {})
         self.assertFalse(result["shared"])

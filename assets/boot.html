@@ -967,6 +967,22 @@ button, input, select, textarea { font-family: inherit; }
   .nz-nav-btn { height: 38px; }
 }
 
+.nz-search-row { display: flex; gap: 7px; margin-top: 8px; }
+.nz-search-row input {
+  flex: 1; height: 34px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.10); background: rgba(255,255,255,.05);
+  color: #f4f4f5; font-size: 13px;
+}
+.nz-search-results { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 232px; overflow-y: auto; }
+.nz-search-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; text-align: right;
+  padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.08);
+  background: rgba(255,255,255,.03); color: #f4f4f5;
+}
+.nz-search-item strong { font-size: 12.5px; font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nz-search-item small { font-size: 11px; color: #9a9aa2; }
+.nz-search-item .nz-search-meta { min-width: 0; flex: 1; }
+
 </style>
 </head>
 <body>
@@ -1008,6 +1024,13 @@ button, input, select, textarea { font-family: inherit; }
         <span class="nz-sdot idle" id="status-dot"></span>
         <span id="status" aria-live="polite"></span>
       </div>
+      <div class="nz-search-row">
+        <input id="search" type="search" autocomplete="off" placeholder="أو ابحث بالاسم" aria-label="بحث">
+        <button class="nz-icon-btn" id="search-go" title="بحث" aria-label="بحث">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        </button>
+      </div>
+      <div id="search-results" class="nz-search-results hidden"></div>
       <div id="feedback" class="nz-hint" aria-live="polite"></div>
     </div>
 

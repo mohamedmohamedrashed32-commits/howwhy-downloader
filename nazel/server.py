@@ -413,6 +413,15 @@ class Handler(BaseHTTPRequestHandler):
                 downloads.remove(record["id"])
                 return self._json({"deleted": True, "file_missing": True,
                                    "error": "الملف كان مش موجود؛ اتمسح السجل."})
+        if path == "/api/search":
+            query = str(payload.get("query", ""))[:120]
+            try:
+                from . import search as search_module
+                found = search_module.results(query, options=engine.options(""))
+                return self._json({"results": found})
+            except Exception as error:
+                log_exception("search route failed", error)
+                return self._json({"results": [], "error": "البحث ماردّش. جرّب تاني."})
         if path == "/api/logs":
             return self.export_logs()
         if path == "/api/metrics":

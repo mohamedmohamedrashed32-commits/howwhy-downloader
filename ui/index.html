@@ -46,6 +46,13 @@
         <span class="nz-sdot idle" id="status-dot"></span>
         <span id="status" aria-live="polite"></span>
       </div>
+      <div class="nz-search-row">
+        <input id="search" type="search" autocomplete="off" placeholder="أو ابحث بالاسم" aria-label="بحث">
+        <button class="nz-icon-btn" id="search-go" title="بحث" aria-label="بحث">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        </button>
+      </div>
+      <div id="search-results" class="nz-search-results hidden"></div>
       <div id="feedback" class="nz-hint" aria-live="polite"></div>
     </div>
 
