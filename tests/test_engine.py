@@ -271,7 +271,7 @@ class EngineTest(TempHomeTest):
         self.engine.state.title = "Control test"
         self.engine.state.rows = [{"id": "140", "label": "audio", "meta": "m4a",
                                    "state": "idle", "percent": 0, "kind": "audio"}]
-        with mock.patch.object(self.engine, "_dispatch_locked"):
+        with mock.patch.object(self.engine.runner, "dispatch_locked"):
             self.assertTrue(self.engine.download("140"))
             job = self.engine.list_jobs()[0]
             self.assertEqual(job["state"], "queued")

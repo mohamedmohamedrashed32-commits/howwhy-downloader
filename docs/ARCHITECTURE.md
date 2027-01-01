@@ -15,7 +15,7 @@ behind one interface; every byte transfer keeps its own resume state on disk.
    serving, log export, and one versioned state object the page long-polls
    (`/api/wait`). The page renders state; it never computes it.
 3. **Jobs** - `nazel/jobs.py` (durable JSON store) plus the queue in
-   `nazel/engine.py`. A job is `id, url, format_id, folder, state, percent,
+   `nazel/queue.py`. A job is `id, url, format_id, folder, state, percent,
    bytes, speed, error`. Every transition is logged. The store survives process
    death: interrupted jobs resume, user-paused jobs stay paused.
 4. **Extraction** - `nazel/engine.py` + yt-dlp, `nazel/sites/*.py` for per-site
@@ -47,6 +47,11 @@ behind one interface; every byte transfer keeps its own resume state on disk.
   `jobs.json`.
 - Extraction never writes files; transfer never chooses formats; storage never
   decides names.
+- The queue is built from what it uses (store, lock, view state, the engine's
+  transfer callables) instead of reaching back into the engine, so it can be
+  read on its own. `nazel/engine.py` keeps the scan, the extraction and the
+  transfer; `nazel/queue.py` owns dispatch, running one job, and pause, resume
+  and cancel.
 - A job's identity is `(url, job_id)`. A row is bound to both, never to a
   `format_id` alone.
 - Every user-facing string is Arabic, and the merging word never appears.

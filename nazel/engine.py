@@ -1,4 +1,4 @@
-"""Media scanning and a durable, bounded download queue."""
+"""Media scanning, extraction and transfer; the queue itself is nazel/queue.py."""
 import logging
 import re
 import shutil
@@ -58,6 +58,17 @@ class Engine:
         self._queue = []
         self._active = set()
         self._controls = {}
+
+        # The runner gets the pieces it uses, not the engine: the store, the lock,
+        # the view state, the queue it drains, the controls it reads, and three
+        # callables that belong to the engine.
+        self.runner = queue.Queue(
+            store=self.job_store, state=self.state, lock=self._lock,
+            pending=self._queue, active=self._active, controls=self._controls,
+            start_job=self._start_worker, aggregate=self._aggregate_from_active,
+            scanning=lambda: self._scan_running, fetch=self.fetch,
+            merge_lock=self._merge_lock, notify=self.sync_notifications)
+
         self._scan_running = False
         self._scan_epoch = 0
         self._extract_lock = threading.Lock()
@@ -353,51 +364,68 @@ class Engine:
     sniff_container = staticmethod(sniff_container)
     _ensure_media = staticmethod(ensure_media)
 
+    def _start_worker(self, job_id):
+        """Start one worker thread for a job the runner has just marked running."""
+        thread = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
+        self.worker = thread
+        thread.start()
+
+    def _aggregate_from_active(self):
+        """Average progress of the jobs running right now."""
+        running = [self.job_store.get(item) for item in self._active]
+        running = [job for job in running if job]
+        return (sum(int(job["percent"] or 0) for job in running) / len(running)
+                if running else 0.0)
+
+    # ----- the queue, reached through the engine
+    # The server, the notification receiver and the tests all drive the queue
+    # through the engine, so these stay as one-line delegations. The queue never
+    # calls back into them; it holds what it needs directly.
     def _dispatch_locked(self):
-        return queue.dispatch_locked(self)
+        return self.runner.dispatch_locked()
 
     def _aggregate_locked(self):
-        return queue.aggregate_locked(self)
+        return self._aggregate_from_active()
 
     def _find_row_for_job(self, job):
-        return queue.find_row_for_job(self, job)
+        return self.runner.find_row(job)
 
     def _set_job_row(self, job, **changes):
-        return queue.set_job_row(self, job, **changes)
+        return self.runner.set_row(job, **changes)
 
     @staticmethod
     def _is_transient_network_error(error):
         return queue.is_transient_network_error(error)
 
     def _run_job(self, job_id):
-        return queue.run_job(self, job_id)
+        return self.runner.run_job(job_id)
 
     def pause(self, job_id):
-        return queue.pause(self, job_id)
+        return self.runner.pause(job_id)
 
     def _pause_locked(self, job_id):
-        return queue.pause_locked(self, job_id)
+        return self.runner.pause_locked(job_id)
 
     def resume(self, job_id):
-        return queue.resume(self, job_id)
+        return self.runner.resume(job_id)
 
     def _resume_locked(self, job_id):
-        return queue.resume_locked(self, job_id)
+        return self.runner.resume_locked(job_id)
 
     def cancel(self, job_id):
-        return queue.cancel(self, job_id)
+        return self.runner.cancel(job_id)
 
     def _cancel_locked(self, job_id):
-        return queue.cancel_locked(self, job_id)
+        return self.runner.cancel_locked(job_id)
 
     def cancel_all(self):
-        return queue.cancel_all(self)
+        return self.runner.cancel_all()
 
     def list_jobs(self):
-        return queue.list_jobs(self)
+        return self.runner.list_jobs()
 
     def _produce(self, url, row, root, job_id=None, control=None, name=""):
-        return queue.produce(self, url, row, root, job_id, control, name)
+        return self.runner.produce(url, row, root, job_id, control, name)
 
     def _fetch(self, url, format_id, folder, suffix, job_id, low, high, control):
         """One transfer, with one repair attempt when it is worth it.
