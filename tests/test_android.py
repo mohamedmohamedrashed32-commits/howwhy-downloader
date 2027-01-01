@@ -25,6 +25,9 @@ class FakeJava:
         self.module = types.ModuleType("jnius")
         self.module.autoclass = self.get
         self.module.detach = mock.Mock()
+        # pyjnius cast() names a type for overload resolution; the fake keeps the
+        # value and records that a cast was asked for.
+        self.module.cast = mock.Mock(side_effect=lambda name, value: value)
 
     def get(self, name):
         return self.classes.setdefault(name, mock.MagicMock(name=name))
@@ -156,6 +159,27 @@ class AndroidTest(TempHomeTest):
         extras = [call.args for call in Intent.return_value.putExtra.call_args_list]
         self.assertIn(("uri", "content://media/external/downloads/5"), extras)
         self.assertIn(("id", "rec-1"), extras)
+
+    def test_the_share_extra_is_cast_to_parcelable(self):
+        # The phone's failure: putExtra(String, Uri) resolves to (String, String)
+        # and throws "Invalid instance of 'android/net/Uri'".
+        fake = self.java(in_service=True)
+        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
+        cast = sys.modules["jnius"].cast
+        names = [call.args[0] for call in cast.call_args_list]
+        self.assertIn("android.os.Parcelable", names)
+        self.assertIn("java.lang.CharSequence", names)
+
+    def test_the_notification_receiver_is_named_with_two_strings(self):
+        # setClassName(Context, String) lost to (String, String) on the phone.
+        fake = self.java(in_service=True)
+        host = fake.get("org.kivy.android.PythonService").mService
+        builder = mock.MagicMock()
+        android._add_cancel_action(builder)
+        intent = fake.get("android.content.Intent").return_value
+        package = str(host.getPackageName())
+        intent.setClassName.assert_called_once_with(
+            package, package + ".CancelDownloadReceiver")
 
     def test_service_can_save_without_an_activity(self):
         # regression: the service used mActivity, which is null in its process

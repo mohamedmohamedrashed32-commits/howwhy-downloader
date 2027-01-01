@@ -19,6 +19,9 @@ from urllib.parse import quote
 from . import config
 from .logs import log
 
+# 0xFF09090B as Java sees it: ColorDrawable's constructor takes an int, and a
+# Python int above 2**31 - 1 matches no overload at all.
+OBSIDIAN = 0xFF09090B - 2 ** 32
 CHANNEL_ID = "nazel-service"
 NOTIFICATION_ID = 1  # p4a gives the first declared service this id
 WAKE_LOCK_MS = 60 * 60 * 1000
@@ -171,7 +174,7 @@ def load_url(url):
     _activity_class.mOpenExternalLinksInBrowser = True
     try:
         _activity_class.mActivity.getWindow().setBackgroundDrawable(
-            _autoclass("android.graphics.drawable.ColorDrawable")(0xFF09090B))
+            _autoclass("android.graphics.drawable.ColorDrawable")(OBSIDIAN))
         if _activity_class.mWebView is not None:
             _activity_class.mWebView.setBackgroundColor(0xFF09090B)
     except Exception as error:
@@ -233,7 +236,8 @@ def _add_cancel_action(builder):
         PendingIntent = _autoclass("android.app.PendingIntent")
         context = _service
         intent = Intent("com.nazel.downloader.CANCEL_DOWNLOADS")
-        intent.setClassName(context, context.getPackageName() + ".CancelDownloadReceiver")
+        intent.setClassName(str(context.getPackageName()),
+                            str(context.getPackageName()) + ".CancelDownloadReceiver")
         pending = PendingIntent.getBroadcast(
             context, 71, intent,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
@@ -347,7 +351,8 @@ def _job_action_pending(job_id, command, offset):
     PendingIntent = _autoclass("android.app.PendingIntent")
     intent = Intent(JOB_ACTION)
     host = _service or _context
-    intent.setClassName(host, host.getPackageName() + ".CancelDownloadReceiver")
+    intent.setClassName(str(host.getPackageName()),
+                        str(host.getPackageName()) + ".CancelDownloadReceiver")
     intent.putExtra("job_id", str(job_id))
     intent.putExtra("command", str(command))
     return PendingIntent.getBroadcast(
@@ -516,6 +521,20 @@ def release_wake_lock(lease):
 
 
 
+def _parcelable(value):
+    """Say out loud that this object is a Parcelable, not a String."""
+    from jnius import cast
+
+    return cast("android.os.Parcelable", value)
+
+
+def _text(value):
+    """Say out loud that this string is a CharSequence."""
+    from jnius import cast
+
+    return cast("java.lang.CharSequence", str(value))
+
+
 def share_content_uri(uri, mime="*/*"):
     """Share a MediaStore item without exposing a filesystem path."""
     if _context is None:
@@ -527,9 +546,12 @@ def share_content_uri(uri, mime="*/*"):
     parsed = Uri.parse(str(uri))
     intent = Intent_(Intent_.ACTION_SEND)
     intent.setType(str(mime or "*/*"))
-    intent.putExtra(Intent_.EXTRA_STREAM, parsed)
+    # putExtra(String, Uri) picks the (String, String) overload and throws
+    # "Invalid instance of 'android/net/Uri' passed for a 'java/lang/String'",
+    # which is what broke the share sheet and the log export on the phone.
+    intent.putExtra(Intent_.EXTRA_STREAM, _parcelable(parsed))
     intent.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
-    intent.setClipData(ClipData.newRawUri("", parsed))
+    intent.setClipData(ClipData.newRawUri(_text(""), _parcelable(parsed)))
     chooser = Intent_.createChooser(intent, "مشاركة الملف")
     chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
     chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
