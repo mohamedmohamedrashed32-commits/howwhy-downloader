@@ -62,13 +62,16 @@ class AndroidTest(TempHomeTest):
 
     def test_an_app_class_is_resolved_through_the_app_loader(self):
         # The phone's ClassNotFoundException: a plain lookup cannot see
-        # classes.dex from a worker thread, the app's own loader can.
+        # classes.dex from a worker thread, the app's own loader can. The lookup
+        # goes through loadClass, not Class.forName(name, boolean, loader): on the
+        # phone pyjnius could not match a Python True to that overload and every
+        # transfer died with "No static methods called forName".
         fake = self.java()
         Class = fake.get("java.lang.Class")
         instance = android.app_instance("com.nazel.downloader.NativeDownloader")
-        Class.forName.assert_called_once_with(
-            "com.nazel.downloader.NativeDownloader", True, android._loader)
-        self.assertIs(instance, Class.forName.return_value.newInstance.return_value)
+        android._loader.loadClass.assert_called_once_with("com.nazel.downloader.NativeDownloader")
+        Class.forName.assert_not_called()
+        self.assertIs(instance, android._loader.loadClass.return_value.newInstance.return_value)
 
     def test_a_call_from_a_worker_thread_runs_on_the_main_thread(self):
         self.java()
@@ -610,3 +613,53 @@ class WakeLockRenewTest(unittest.TestCase):
                 mock.patch.object(android, "_wake_lock_at", 0.0):
             self.assertFalse(android.renew_wake_lock(now=10 ** 6))
             self.assertEqual(lock.acquired, 0)
+
+
+class AppClassLookupTest(unittest.TestCase):
+    """The class the transfer needs has to be asked for in a shape pyjnius can match."""
+
+    def test_the_lookup_goes_through_the_loader_not_forName_with_a_boolean(self):
+        from nazel import android
+
+        class FakeLoader:
+            def __init__(self):
+                self.asked = []
+
+            def loadClass(self, name):
+                self.asked.append(name)
+                return "the class"
+
+        class FakeClass:
+            def forName(self, *args):
+                raise AssertionError("forName(%r) is the call pyjnius could not match" % (args,))
+
+        loader = FakeLoader()
+        with mock.patch.object(android, "_loader", loader), \
+                mock.patch.object(android, "_app_classes", {}), \
+                mock.patch.object(android, "_autoclass", lambda name: FakeClass()):
+            self.assertEqual(android.app_class("com.nazel.downloader.NativeDownloader"),
+                             "the class")
+        self.assertEqual(loader.asked, ["com.nazel.downloader.NativeDownloader"])
+
+    def test_a_loader_that_cannot_find_it_falls_back_to_the_plain_lookup(self):
+        from nazel import android
+
+        class FakeLoader:
+            def loadClass(self, name):
+                raise LookupError("not here")
+
+        class FakeClass:
+            def __init__(self):
+                self.asked = []
+
+            def forName(self, name):
+                self.asked.append(name)
+                return "found by name"
+
+        lookup = FakeClass()
+        with mock.patch.object(android, "_loader", FakeLoader()), \
+                mock.patch.object(android, "_app_classes", {}), \
+                mock.patch.object(android, "_autoclass", lambda name: lookup):
+            self.assertEqual(android.app_class("com.nazel.downloader.NativeDownloader"),
+                             "found by name")
+        self.assertEqual(lookup.asked, ["com.nazel.downloader.NativeDownloader"])
