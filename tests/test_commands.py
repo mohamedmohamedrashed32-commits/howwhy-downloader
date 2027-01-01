@@ -1,4 +1,7 @@
 """Notification button presses: one file per press, applied oldest first."""
+import os
+import time
+
 from tests.support import TempHomeTest
 from nazel import app
 
@@ -80,6 +83,40 @@ class CommandTest(TempHomeTest):
         engine = FakeEngine()
         self.assertEqual(app.apply_notification_commands(engine, folder), 3)
         self.assertEqual(engine.calls, [("pause", "job-1"), ("resume", "job-1"), ("cancel-all", None)])
+
+    def test_a_half_written_file_waits_instead_of_being_eaten(self):
+        folder = self.folder()
+        path = folder / "notification-command-1002.txt"
+        path.write_text("pause:job-", encoding="utf-8")     # no newline, no id
+        engine = FakeEngine()
+        self.assertEqual(app.apply_notification_commands(engine, folder), 0)
+        self.assertEqual(engine.calls, [])
+        self.assertTrue(path.exists(), "a half written press must not be deleted")
+
+    def test_an_empty_file_is_not_a_press(self):
+        folder = self.folder()
+        path = folder / "notification-command-1003.txt"
+        path.write_text("", encoding="utf-8")
+        self.assertEqual(app.apply_notification_commands(FakeEngine(), folder), 0)
+        self.assertTrue(path.exists())
+
+    def test_the_finished_file_is_applied_and_removed(self):
+        folder = self.folder()
+        path = folder / "notification-command-1004.txt"
+        path.write_text("resume:job-9\n", encoding="utf-8")
+        engine = FakeEngine()
+        self.assertEqual(app.apply_notification_commands(engine, folder), 1)
+        self.assertEqual(engine.calls, [("resume", "job-9")])
+        self.assertFalse(path.exists())
+
+    def test_a_file_left_half_written_by_a_dead_writer_is_cleared(self):
+        folder = self.folder()
+        path = folder / "notification-command-1005.txt"
+        path.write_text("pause:job-", encoding="utf-8")
+        old = time.time() - app.INCOMPLETE_COMMAND_TTL_SECONDS - 5
+        os.utime(path, (old, old))
+        self.assertEqual(app.apply_notification_commands(FakeEngine(), folder), 0)
+        self.assertFalse(path.exists(), "a stale half file must not block the folder")
 
     def test_an_empty_folder_is_a_no_op(self):
         self.assertEqual(app.apply_notification_commands(FakeEngine(), self.folder()), 0)

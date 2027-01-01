@@ -21,6 +21,30 @@ WARMUP_DELAY_SECONDS = 10.0
 
 COMMAND_PREFIX = "notification-command"
 DELETE_PREFIX = "delete-result"
+INCOMPLETE_COMMAND_TTL_SECONDS = 30.0
+COMMAND_VERBS = ("pause", "resume", "cancel")
+
+
+def command_file_is_complete(text):
+    """Whether a command file holds a whole press and not half of one.
+
+    The receiver writes beside the target and renames into place, so a file it
+    finished always ends with a newline; the check is here as well so a half
+    written file from any other writer waits for the next tick instead of
+    being read as a press with nothing in it and then deleted.
+    """
+    if not text or not text.endswith("\n"):
+        return False
+    for line in text.splitlines():
+        command = line.strip()
+        if not command:
+            continue
+        if command == "cancel-all":
+            continue
+        verb, _, job_id = command.partition(":")
+        if verb not in COMMAND_VERBS or not job_id.strip():
+            return False
+    return True
 
 
 def apply_notification_commands(engine, folder=None):
@@ -34,9 +58,19 @@ def apply_notification_commands(engine, folder=None):
     applied = 0
     for path in paths:
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            text = path.read_text(encoding="utf-8")
         except OSError:
             continue
+        if not command_file_is_complete(text):
+            # Nothing is deleted before the file is known to be whole: a press
+            # read halfway would be thrown away, and the tap would be lost.
+            try:
+                if time.time() - path.stat().st_mtime > INCOMPLETE_COMMAND_TTL_SECONDS:
+                    path.unlink()   # a writer that died mid-write must not block the folder
+            except OSError:
+                pass
+            continue
+        lines = text.splitlines()
         try:
             path.unlink()
         except OSError:
