@@ -375,6 +375,15 @@ button, input, select, textarea { font-family: inherit; }
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* A failure has to say what broke in full: a truncated cause on a screenshot
+     cost two installs and two rounds of guessing. Two lines, then it clips. */
+  .nz-row.failed .nz-row-meta {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
 
   /* Compact pill buttons */
   .nz-pill {

@@ -69,9 +69,11 @@ class AndroidTest(TempHomeTest):
         fake = self.java()
         Class = fake.get("java.lang.Class")
         instance = android.app_instance("com.nazel.downloader.NativeDownloader")
-        android._loader.loadClass.assert_called_once_with("com.nazel.downloader.NativeDownloader")
+        # p4a's own path first: autoclass, which resolves through the app loader.
+        resolved = fake.get("com.nazel.downloader.NativeDownloader")
+        self.assertIs(instance, resolved.return_value)
+        android._loader.loadClass.assert_not_called()
         Class.forName.assert_not_called()
-        self.assertIs(instance, android._loader.loadClass.return_value.newInstance.return_value)
 
     def test_a_call_from_a_worker_thread_runs_on_the_main_thread(self):
         self.java()
@@ -616,50 +618,69 @@ class WakeLockRenewTest(unittest.TestCase):
 
 
 class AppClassLookupTest(unittest.TestCase):
-    """The class the transfer needs has to be asked for in a shape pyjnius can match."""
+    """The class the transfer needs has to be asked for in a shape the phone can answer."""
 
-    def test_the_lookup_goes_through_the_loader_not_forName_with_a_boolean(self):
+    def test_autoclass_is_tried_first(self):
         from nazel import android
-
-        class FakeLoader:
-            def __init__(self):
-                self.asked = []
-
-            def loadClass(self, name):
-                self.asked.append(name)
-                return "the class"
-
-        class FakeClass:
-            def forName(self, *args):
-                raise AssertionError("forName(%r) is the call pyjnius could not match" % (args,))
-
-        loader = FakeLoader()
-        with mock.patch.object(android, "_loader", loader), \
-                mock.patch.object(android, "_app_classes", {}), \
-                mock.patch.object(android, "_autoclass", lambda name: FakeClass()):
-            self.assertEqual(android.app_class("com.nazel.downloader.NativeDownloader"),
-                             "the class")
-        self.assertEqual(loader.asked, ["com.nazel.downloader.NativeDownloader"])
-
-    def test_a_loader_that_cannot_find_it_falls_back_to_the_plain_lookup(self):
-        from nazel import android
+        asked = []
 
         class FakeLoader:
             def loadClass(self, name):
-                raise LookupError("not here")
+                asked.append(("loader", name))
+                return "from the loader"
 
-        class FakeClass:
-            def __init__(self):
-                self.asked = []
+        def fake_autoclass(name):
+            asked.append(("autoclass", name))
+            return "from autoclass"
 
-            def forName(self, name):
-                self.asked.append(name)
-                return "found by name"
-
-        lookup = FakeClass()
         with mock.patch.object(android, "_loader", FakeLoader()), \
                 mock.patch.object(android, "_app_classes", {}), \
-                mock.patch.object(android, "_autoclass", lambda name: lookup):
+                mock.patch.object(android, "_autoclass", fake_autoclass):
             self.assertEqual(android.app_class("com.nazel.downloader.NativeDownloader"),
-                             "found by name")
-        self.assertEqual(lookup.asked, ["com.nazel.downloader.NativeDownloader"])
+                             "from autoclass")
+        self.assertEqual(asked, [("autoclass", "com.nazel.downloader.NativeDownloader")])
+
+    def test_the_loader_is_the_fallback_and_the_failure_is_logged(self):
+        from nazel import android
+        lines = []
+
+        class FakeLoader:
+            def loadClass(self, name):
+                return "from the loader"
+
+            def __str__(self):
+                return "the app loader"
+
+        def fake_autoclass(name):
+            raise RuntimeError("autoclass cannot see it")
+
+        with mock.patch.object(android, "_loader", FakeLoader()), \
+                mock.patch.object(android, "_app_classes", {}), \
+                mock.patch.object(android, "_autoclass", fake_autoclass), \
+                mock.patch.object(android, "log", lines.append):
+            self.assertEqual(android.app_class("com.nazel.downloader.NativeDownloader"),
+                             "from the loader")
+        self.assertTrue(any("autoclass failed" in line and "the app loader" in line for line in lines),
+                        lines)
+
+    def test_both_paths_failing_names_the_loader_in_the_log(self):
+        from nazel import android
+        lines = []
+
+        class FakeLoader:
+            def loadClass(self, name):
+                raise LookupError("ClassNotFoundException: " + name)
+
+            def __str__(self):
+                return "PathClassLoader[DexPathList]"
+
+        def fake_autoclass(name):
+            raise RuntimeError("no")
+
+        with mock.patch.object(android, "_loader", FakeLoader()), \
+                mock.patch.object(android, "_app_classes", {}), \
+                mock.patch.object(android, "_autoclass", fake_autoclass), \
+                mock.patch.object(android, "log", lines.append):
+            with self.assertRaises(LookupError):
+                android.app_class("com.nazel.downloader.NativeDownloader")
+        self.assertTrue(any("PathClassLoader[DexPathList]" in line for line in lines), lines)

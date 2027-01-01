@@ -75,7 +75,8 @@ def init():
         app_class("com.nazel.downloader.NativeDownloader")
         log("app class probe: resolved on the main thread")
     except Exception as error:
-        log("app class probe: NOT resolvable on the main thread: %r" % (error,))
+        log("app class probe: NOT resolvable on the main thread: %r (loader %s)"
+            % (error, _loader_note()))
 
 
 def app_class(name):
@@ -90,24 +91,54 @@ def app_class(name):
     name = str(name)
     resolved = _app_classes.get(name)
     if resolved is None:
-        # Through the loader, not Class.forName(name, boolean, loader): pyjnius
-        # could not match a Python True to that overload on the phone and the
-        # whole transfer failed with "No static methods called forName". The
-        # loader answers the same question with a plain String argument, and it
-        # is still the app's own loader, which is the part that matters on a
-        # worker thread.
-        try:
-            resolved = _loader.loadClass(name)
-        except Exception as error:
-            log("app class: the app loader did not find %s (%r)" % (name, error))
-            resolved = _autoclass("java.lang.Class").forName(name)
+        resolved = _resolve_class(name)
         _app_classes[name] = resolved
     return resolved
 
 
+def _loader_note():
+    """What the loader says it is, for the log: the next report has to carry the reason."""
+    try:
+        return str(_loader)
+    except Exception as error:   # pragma: no cover - a loader that cannot describe itself
+        return "unprintable loader (%r)" % (error,)
+
+
+def _resolve_class(name):
+    """The app's own Class object, asked for the ways that can work, loudest last.
+
+    The phone taught this one twice: Class.forName(name, True, loader) could not be
+    matched by pyjnius at all, and then the loader's loadClass threw
+    ClassNotFoundException for a class that is in classes5.dex. Both failures are
+    logged with the loader's own description, because a truncated line on a
+    screenshot cost the user two installs.
+    """
+    if _loader is None:
+        raise RuntimeError("android.init() has not run")
+    try:
+        return _autoclass(name)          # p4a's own path, the one every app uses
+    except Exception as error:
+        log("app class: autoclass failed for %s: %r (loader %s)" % (name, error, _loader_note()))
+    try:
+        return _loader.loadClass(name)
+    except Exception as error:
+        log("app class: the app loader also failed for %s: %r (loader %s)"
+            % (name, error, _loader_note()))
+        raise
+
+
 def app_instance(name):
-    """A new instance of an app-owned Java class, from any thread."""
-    return app_class(name).newInstance()
+    """A new instance of an app-owned Java class, from any thread.
+
+    autoclass gives a Python class that is instantiated by calling it; a Class
+    object from the loader is instantiated with newInstance. Both shapes arrive
+    here, so both are handled rather than assumed.
+    """
+    made = app_class(name)
+    try:
+        return made()
+    except TypeError:
+        return made.newInstance()
 
 
 def run_on_main(call, timeout=8.0):
@@ -890,7 +921,10 @@ def request_delete(uri, record_id):
     if _context is None:
         raise OSError("Android context is not ready")
     Intent = _autoclass("android.content.Intent")
-    intent = Intent(_context, app_class("com.nazel.downloader.DeleteActivity"))
+    # By name, not by Class: setClassName takes the string, so this path does not
+    # depend on resolving an app class from a worker thread at all.
+    intent = Intent()
+    intent.setClassName(_context, "com.nazel.downloader.DeleteActivity")
     intent.putExtra("uri", str(uri))
     intent.putExtra("id", str(record_id))
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
