@@ -101,9 +101,20 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        // One player instance: it is released as soon as the screen is not visible.
-        if (video != null) {
-            video.stopPlayback();
+        // Pause, do not release: the activity is still alive, and releasing here
+        // left a black screen with no player when the user came back to it.
+        if (video != null && video.isPlaying()) {
+            video.pause();
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // Coming back to a player that was paused: the position is kept, so a
+        // resume is all it needs.
+        if (video != null && source != null && !video.isPlaying()) {
+            video.start();
         }
     }
 
