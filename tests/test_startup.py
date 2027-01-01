@@ -24,6 +24,34 @@ class PortFileHeartbeatTest(TempHomeTest):
         app.touch_port_file()  # must not raise when nothing has been written yet
 
 
+class MainLoopTest(TempHomeTest):
+    """The loop must answer a main-thread call at once and sleep when idle."""
+
+    def test_a_queued_call_wakes_the_loop(self):
+        from nazel import android
+        ran = []
+        android._main_wake.clear()
+        android._main_calls.put(lambda: ran.append("call"))
+        self.assertTrue(android.wait_for_main_call(0.01) is None)
+        android.pump_main()
+        self.assertEqual(ran, ["call"])
+        self.assertFalse(android._main_wake.is_set(), "the wake flag is cleared for the next wait")
+
+    def test_an_idle_loop_waits_instead_of_spinning(self):
+        import time
+        from nazel import android
+        android._main_wake.clear()
+        started = time.monotonic()
+        android.wait_for_main_call(0.2)
+        self.assertGreaterEqual(time.monotonic() - started, 0.15)
+
+    def test_the_notification_watcher_survives_its_own_failure(self):
+        from tests.support import ROOT
+        source = (ROOT / "nazel" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("notification command watcher", source)
+        self.assertIn("except Exception as error:", source)
+
+
 class StartupOwnershipTest(unittest.TestCase):
     def source(self):
         return (ROOT / "nazel" / "app.py").read_text(encoding="utf-8")

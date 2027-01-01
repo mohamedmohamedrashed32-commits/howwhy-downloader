@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import android, config, cookies, engine, files, server
-from .logs import log
+from .logs import log, log_exception
 from .state import State
 
 PORT_FILE = "port.txt"
@@ -158,7 +158,7 @@ def _sleep_forever(running=None):
     """Keep the process alive and answer the calls waiting for the main thread."""
     while True:
         android.pump_main()
-        time.sleep(0.02)
+        android.wait_for_main_call()
 
 
 def run_service():
@@ -173,6 +173,10 @@ def run_service():
                 apply_delete_results()
             except OSError:
                 pass
+            except Exception as error:
+                # Anything else here used to kill the thread, and then every
+                # notification button stopped working with nothing in the log.
+                log_exception("notification command watcher", error)
             touch_port_file()
             time.sleep(0.25)
     threading.Thread(target=watch_notification_commands, daemon=True).start()

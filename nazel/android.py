@@ -38,6 +38,7 @@ _service = None
 _loader = None
 _main_thread = None
 _main_calls = _queue.Queue()
+_main_wake = threading.Event()
 _app_classes = {}
 _wake_lock = None
 _wake_lock_refs = 0
@@ -128,6 +129,7 @@ def run_on_main(call, timeout=8.0):
             finished.set()
 
     _main_calls.put(invoke)
+    _main_wake.set()
     if not finished.wait(timeout):
         with guard:
             mine = not claimed[0]
@@ -157,6 +159,17 @@ def pump_main():
         except _queue.Empty:
             return
         call()
+
+
+def wait_for_main_call(timeout=0.5):
+    """Sleep until a main-thread call is waiting, or the timeout passes.
+
+    The main loop used to wake fifty times a second for a call that almost never
+    comes. A caller that wants the main thread sets this, so the loop answers at
+    once when there is work and sleeps when there is none.
+    """
+    _main_wake.wait(timeout)
+    _main_wake.clear()
 
 
 def detach_thread():
