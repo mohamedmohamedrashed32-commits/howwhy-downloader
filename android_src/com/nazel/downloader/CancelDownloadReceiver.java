@@ -38,10 +38,9 @@ public final class CancelDownloadReceiver extends BroadcastReceiver {
             out.getFD().sync();
         } catch (Exception ignored) { }
         try {
-            Intent service = new Intent();
-            service.setClassName(context, context.getPackageName() + ".ServiceNazel");
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(service);
-            else context.startService(service);
+            // Same reason as ShareActivity: the service reads its extras with no
+            // null check, so it has to be started the way its own class does it.
+            ServiceNazel.start(context, "");
         } catch (Exception ignored) { }
     }
 }

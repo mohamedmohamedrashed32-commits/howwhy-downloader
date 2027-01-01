@@ -217,13 +217,11 @@ public class ShareActivity extends Activity {
 
     private void startService() {
         try {
-            Intent service = new Intent();
-            service.setClassName(this, getPackageName() + ".ServiceNazel");
-            if (Build.VERSION.SDK_INT >= 26) {
-                startForegroundService(service);
-            } else {
-                startService(service);
-            }
+            // ServiceNazel.start builds the intent PythonService needs. A bare
+            // intent with setClassName reaches onStartCommand with no extras,
+            // and PythonService reads them without a null check: sharing with the
+            // app closed crashed there instead of starting the service.
+            ServiceNazel.start(this, "");
         } catch (Exception ignored) {
         }
     }
