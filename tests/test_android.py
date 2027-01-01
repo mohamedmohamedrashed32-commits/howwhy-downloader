@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -34,7 +36,7 @@ class AndroidTest(TempHomeTest):
         patcher = mock.patch.dict(sys.modules, {"jnius": fake.module})
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in ("_activity_class", "_context", "_service"):
+        for name in ("_activity_class", "_context", "_service", "_loader", "_main_thread"):
             reset = mock.patch.object(android, name, None)
             reset.start()
             self.addCleanup(reset.stop)
@@ -51,6 +53,52 @@ class AndroidTest(TempHomeTest):
         fake = self.java()
         android.show_error("Traceback <boom>")
         self.assertTrue(fake.activity.loadUrl.call_args[0][0].startswith("data:text/html"))
+
+    def test_an_app_class_is_resolved_through_the_app_loader(self):
+        # The phone's ClassNotFoundException: a plain lookup cannot see
+        # classes.dex from a worker thread, the app's own loader can.
+        fake = self.java()
+        Class = fake.get("java.lang.Class")
+        instance = android.app_instance("com.nazel.downloader.NativeDownloader")
+        Class.forName.assert_called_once_with(
+            "com.nazel.downloader.NativeDownloader", True, android._loader)
+        self.assertIs(instance, Class.forName.return_value.newInstance.return_value)
+
+    def test_a_call_from_a_worker_thread_runs_on_the_main_thread(self):
+        self.java()
+        main_thread = threading.get_ident()
+        answer = {}
+
+        def worker():
+            answer["value"] = android.run_on_main(lambda: threading.get_ident())
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while thread.is_alive() and time.monotonic() < deadline:
+            android.pump_main()
+            time.sleep(0.005)
+        thread.join(1)
+        self.assertEqual(answer.get("value"), main_thread)
+
+    def test_a_failure_on_the_main_thread_comes_back_to_the_caller(self):
+        self.java()
+        answer = {}
+
+        def worker():
+            try:
+                android.run_on_main(lambda: (_ for _ in ()).throw(OSError("no share sheet")))
+            except OSError as error:
+                answer["error"] = str(error)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while thread.is_alive() and time.monotonic() < deadline:
+            android.pump_main()
+            time.sleep(0.005)
+        thread.join(1)
+        self.assertEqual(answer.get("error"), "no share sheet")
 
     def test_service_can_save_without_an_activity(self):
         # regression: the service used mActivity, which is null in its process
@@ -87,6 +135,28 @@ class AndroidTest(TempHomeTest):
         intent = fake.get("android.content.Intent")
         self.assertEqual(intent.call_args[0][0], "com.nazel.downloader.CANCEL_DOWNLOADS")
 
+    def test_each_job_gets_its_own_notification_with_its_own_actions(self):
+        fake = self.java(in_service=True)
+        service = fake.get("org.kivy.android.PythonService").mService
+        service.getPackageName.return_value = "com.nazel.downloader"
+        manager = service.getSystemService.return_value
+        android._posted_ids.clear()
+        android._foreground_id[0] = android.NOTIFICATION_ID
+        jobs = [{"id": "a" * 32, "title": "one", "state": "running",
+                 "percent": 40, "speed": 1024, "bytes": 2048},
+                {"id": "b" * 32, "title": "two", "state": "paused",
+                 "percent": 10, "speed": 0, "bytes": 512}]
+        android.sync_job_notifications(jobs, {"id": "c" * 32, "title": "three", "state": "done"})
+        ids = [call[0][0] for call in manager.notify.call_args_list]
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(len(set(ids)), 3, "two jobs must not share a notification id")
+        service.startForeground.assert_called()
+        builder = fake.get("android.app.Notification$Builder").return_value
+        labels = [call[0][1] for call in builder.addAction.call_args_list]
+        self.assertIn("إيقاف", labels)
+        self.assertIn("استكمال", labels)
+        self.assertIn("إلغاء", labels)
+
     def test_finished_file_share_uses_content_uri_and_read_grant(self):
         fake = self.java(in_service=True)
         android.share_content_uri("content://media/external/downloads/9", "video/mp4")
@@ -95,7 +165,11 @@ class AndroidTest(TempHomeTest):
         intent.putExtra.assert_called_once()
         intent_class = fake.get("android.content.Intent")
         intent.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
-        intent_class.createChooser.return_value.addFlags.assert_called_with(intent_class.FLAG_ACTIVITY_NEW_TASK)
+        chooser = intent_class.createChooser.return_value
+        chooser.addFlags.assert_any_call(intent_class.FLAG_ACTIVITY_NEW_TASK)
+        chooser.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
+        clip = fake.get("android.content.ClipData")
+        clip.newRawUri.assert_called_once()
         fake.get("org.kivy.android.PythonService").mService.startActivity.assert_called_once()
 
     def test_incoming_share_text_is_extracted_from_activity_intent(self):
@@ -119,6 +193,40 @@ class AndroidTest(TempHomeTest):
         values = resolver.insert.call_args[0][1]
         self.assertIn("MyClips/Audio/", str(values.put.call_args_list))
 
+    def test_save_passes_only_strings_to_content_values(self):
+        """The device failed with a PyJNIus overload mismatch on ContentValues.
+
+        Only String values go in now: a boxed Integer or a Python bool cannot be
+        matched to an overload from Python, and the crash came from exactly that.
+        """
+        fake = self.java(in_service=True)
+        resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        source = self.home / "clip.mp4"
+        source.write_bytes(b"movie" * 1000)
+        android.save_to_downloads(source, "video", "Nazel")
+        values = resolver.insert.call_args[0][1]
+        for call in values.put.call_args_list:
+            column, value = call[0]
+            self.assertIsInstance(value, str, "%s got %r" % (column, value))
+        columns = [call[0][0] for call in values.put.call_args_list]
+        self.assertNotIn("is_pending", columns)
+
+    def test_a_short_copy_is_reported_instead_of_publishing(self):
+        fake = self.java(in_service=True)
+        resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        os.close(write_end)  # the pipe is gone: the copy cannot finish
+        source = self.home / "clip.mp4"
+        source.write_bytes(b"movie" * 1000)
+        with self.assertRaises(OSError):
+            android.save_to_downloads(source, "video", "Nazel")
+        resolver.delete.assert_called_once()
+
     def test_failed_save_removes_the_pending_entry(self):
         fake = self.java(in_service=True)
         resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
@@ -127,19 +235,27 @@ class AndroidTest(TempHomeTest):
             android.save_to_downloads(self.home / "clip.mp4")
         resolver.delete.assert_called_once()
 
-    def test_splash_is_requested_before_android_init(self):
+    def test_the_shell_is_not_replaced_by_a_splash(self):
+        """The activity paints the app's own shell; Python must not paint over it."""
         self.java()
-        order = []
         with mock.patch.object(config, "IS_ANDROID", True), \
-                mock.patch.object(android, "show_splash", side_effect=lambda: order.append("splash")), \
-                mock.patch.object(android, "init", side_effect=lambda: order.append("init")), \
+                mock.patch.object(android, "show_splash") as splash, \
+                mock.patch.object(android, "init"), \
                 mock.patch.object(android, "ask_notification_permission"), \
                 mock.patch.object(android, "get_shared_text", return_value=""), \
                 mock.patch.object(android, "start_service", return_value=True), \
                 mock.patch.object(app, "wait_for_service", return_value=5391), \
+                mock.patch.object(android, "load_url"), \
                 mock.patch.object(app, "_sleep_forever"):
             app.run_activity()
-        self.assertEqual(order[:2], ["splash", "init"])
+        splash.assert_not_called()
+
+    def test_the_first_frame_is_the_real_ui(self):
+        shell = (ROOT / "assets" / "boot.html").read_text(encoding="utf-8")
+        self.assertIn("nazel-shell", shell)
+        self.assertIn('id="screen-download"', shell)
+        self.assertIn("بنجهّز التطبيق...", shell)
+        self.assertNotIn('/app.js', shell, "the shell must not wait on the engine")
 
     def test_activity_loads_the_service_page(self):
         fake = self.java()
@@ -161,12 +277,16 @@ class PackagingTest(TempHomeTest):
         self.assertIn("package.name = downloader", spec)
         self.assertIn("package.domain = com.nazel", spec)
         self.assertIn("version = 2.4.0", spec)
-        self.assertIn("android.numeric_version = 2004000", spec)
-        self.assertIn("orientation = all", spec)
+        self.assertIn("android.numeric_version = 2005000", spec)
+        self.assertIn("orientation = portrait", spec)
+        self.assertIn("android.manifest.orientation = user", spec)
         self.assertIn("presplash.filename", spec)
         self.assertIn("icon.filename", spec)
         self.assertTrue((ROOT / "assets/presplash.png").is_file())
         self.assertIn("android.add_src = android_src", spec)
+        # the first frame comes from the APK itself, before Python is ready
+        self.assertIn("android.add_assets = assets/boot.html:nazel_boot.html", spec)
+        self.assertTrue((ROOT / "assets/boot.html").is_file())
         extensions = spec.split("source.include_exts = ")[1].split("\n")[0].split(",")
         # regression: without pem, certifi has no CA file and every HTTPS scan fails
         for needed in ("py", "html", "css", "js", "ttf", "pem", "png"):
@@ -185,3 +305,9 @@ class PackagingTest(TempHomeTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_the_idle_notification_does_not_show_a_frozen_progress_bar(self):
+        source = (ROOT / "nazel" / "android.py").read_text(encoding="utf-8")
+        self.assertNotIn("setProgress(100, 0, False)", source,
+                         "an idle notification would draw a 0% bar")
+        self.assertIn("setProgress(0, 0, False)", source)

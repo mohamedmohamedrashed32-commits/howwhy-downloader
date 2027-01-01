@@ -1,0 +1,123 @@
+"""A site module can finish a job on its own, with no yt-dlp in the path."""
+import builtins
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.support import TempHomeTest
+from nazel import engine, native, sites
+from nazel.sites import reddit
+from nazel.state import State
+
+URL = "https://www.reddit.com/r/videos/comments/abc123/a_clip/"
+
+PAYLOAD = [{
+    "kind": "Listing",
+    "data": {"children": [{"kind": "t3", "data": {
+        "id": "abc123", "title": "A clip",
+        "secure_media": {"reddit_video": {
+            "fallback_url": "https://v.redd.it/abc123/DASH_720.mp4?source=fallback",
+            "height": 720, "size": 5242880, "is_gif": True}},
+    }}]},
+}]
+
+
+class RedditModuleTest(unittest.TestCase):
+    def test_a_post_with_a_direct_mp4_is_read_without_yt_dlp(self):
+        info = reddit.extract(URL, opener=lambda url: json.dumps(PAYLOAD))
+        self.assertEqual(info["id"], "abc123")
+        self.assertEqual(info["title"], "A clip")
+        fmt = info["formats"][0]
+        self.assertEqual(fmt["url"],
+                         "https://v.redd.it/abc123/DASH_720.mp4?source=fallback")
+        self.assertEqual(fmt["ext"], "mp4")
+        self.assertEqual(fmt["height"], 720)
+        self.assertIn("User-Agent", fmt["http_headers"])
+
+    def test_a_post_whose_sound_is_a_separate_stream_is_left_to_yt_dlp(self):
+        payload = [{"data": {"children": [{"data": {
+            "id": "abc123", "title": "A clip",
+            "secure_media": {"reddit_video": {
+                "fallback_url": "https://v.redd.it/abc123/DASH_720.mp4",
+                "height": 720, "is_gif": False}}}}]}}]
+        self.assertIsNone(reddit.extract(URL, opener=lambda url: json.dumps(payload)),
+                          "a silent video must never be saved as the result")
+
+    def test_a_post_without_video_is_declined(self):
+        payload = [{"data": {"children": [{"data": {"id": "x", "title": "text post"}}]}}]
+        self.assertIsNone(reddit.extract(URL, opener=lambda url: json.dumps(payload)))
+
+    def test_a_broken_answer_is_declined_instead_of_raising(self):
+        self.assertIsNone(reddit.extract(URL, opener=lambda url: "<html>nope</html>"))
+
+    def test_the_json_view_of_a_post_is_built_from_the_page_url(self):
+        self.assertEqual(reddit.json_url("https://www.reddit.com/r/x/comments/a/t/?utm=1"),
+                         "https://www.reddit.com/r/x/comments/a/t.json")
+        self.assertEqual(reddit.json_url("https://example.com/v"), "")
+
+
+class SitesRegistryTest(unittest.TestCase):
+    def test_an_unknown_site_has_no_module(self):
+        self.assertIsNone(sites.extract("https://example.com/v"))
+
+    def test_a_module_that_raises_falls_through(self):
+        with mock.patch.object(reddit, "extract", side_effect=RuntimeError("boom")):
+            self.assertIsNone(sites.extract(URL))
+
+
+class NoYtDlpTest(TempHomeTest):
+    def test_a_site_module_completes_a_download_with_yt_dlp_unimportable(self):
+        real_import = builtins.__import__
+
+        def blocked(name, *args, **kwargs):
+            if name == "yt_dlp" or name.startswith("yt_dlp."):
+                raise ImportError("yt-dlp is not part of this path")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch.object(sites, "extract", return_value=reddit.extract(
+                URL, opener=lambda url: json.dumps(PAYLOAD))), \
+                mock.patch.object(native, "available", return_value=True), \
+                mock.patch.object(native, "download",
+                                  side_effect=lambda url, target, *a, **kw: (
+                                      Path(target).write_bytes(
+                                          b"\x00\x00\x00\x18ftypisom" + b"x" * 2048) or target)), \
+                mock.patch.object(engine.muxer, "available", return_value=False), \
+                mock.patch("builtins.__import__", side_effect=blocked):
+            subject = engine.Engine(State())
+            self.assertTrue(subject.scan(URL))
+            self.wait_idle(subject)
+            row = subject.state.find_row("reddit-720p")
+            self.assertIsNotNone(row, "the module's format never reached the page")
+            self.assertTrue(subject.download("reddit-720p"))
+            self.wait_idle(subject)
+            self.assertEqual(subject.state.find_row("reddit-720p")["state"], "done")
+
+
+class JsRuntimeTest(unittest.TestCase):
+    """The JS runtime is optional; nothing on the YouTube path may depend on it."""
+
+    def test_without_a_runtime_the_options_carry_no_runtime(self):
+        from nazel import extract
+        with mock.patch.object(extract, "js_runtime", return_value=""):
+            opts = extract.options(mock.Mock(), "https://www.youtube.com/watch?v=x")
+        self.assertNotIn("js_runtimes", opts)
+
+    def test_with_a_runtime_the_options_point_at_it(self):
+        from nazel import extract
+        with mock.patch.object(extract, "js_runtime", return_value="/data/lib/libqjs.so"):
+            opts = extract.options(mock.Mock(), "https://www.youtube.com/watch?v=x")
+        self.assertEqual(opts["js_runtimes"], "quickjs:/data/lib/libqjs.so")
+
+    def test_the_runtime_is_only_used_on_android(self):
+        from nazel import android, config, extract
+        with mock.patch.object(config, "IS_ANDROID", False), \
+                mock.patch.object(android, "js_runtime_path",
+                                  side_effect=AssertionError("looked up off the phone")):
+            self.assertEqual(extract.js_runtime(), "")
+
+    def test_a_missing_binary_reports_nothing(self):
+        from nazel import android, config, extract
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "js_runtime_path", return_value=""):
+            self.assertEqual(extract.js_runtime(), "")

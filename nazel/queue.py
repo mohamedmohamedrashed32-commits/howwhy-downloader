@@ -1,0 +1,255 @@
+"""The queue: what runs, when, and what the user can do to it.
+
+One job at a time per worker, bounded by the saved setting, with pause, resume
+and cancel honoured between chunks rather than at the end. All state lives in the
+job store; the queue is built from the pieces it uses, so nothing in here reaches
+back into the engine that wires it.
+"""
+import shutil
+from pathlib import Path
+
+from . import android, config, muxer, publish, settings
+from .logs import log_exception
+from .transfer import (CancelRequested, PauseRequested, check_control,
+                       ensure_media, pretty_name, short as _short)
+
+
+class Queue:
+    """Dispatch and progress aggregation, built from the pieces it uses.
+
+    It gets the store, the lock, the view state, the pending list, the active
+    set, the controls, and the engine's transfer pieces: start a worker, read the
+    current scan flag, run one transfer, take the merge lock, refresh the
+    notifications. Nothing here reaches into the engine itself; the rows it
+    touches are read and written through the view state.
+    """
+
+    def __init__(self, store, state, lock, pending, active, controls,
+                 start_job, aggregate, scanning, fetch, merge_lock, notify):
+        self.store = store
+        self.state = state
+        self.lock = lock
+        self.pending = pending
+        self.active = active
+        self.controls = controls
+        self.start_job = start_job
+        self.aggregate = aggregate
+        self.scanning = scanning
+        self.fetch = fetch
+        self.merge_lock = merge_lock
+        self.notify = notify
+
+    def find_row(self, job):
+        """The visible row this job owns, or None once it is no longer shown."""
+        if job.get("url") != self.state.url:
+            return None
+        row = self.state.find_row(job["format_id"])
+        if row is None or row.get("job_id") != job.get("id"):
+            return None
+        return row
+
+    def set_row(self, job, **changes):
+        """Update a visible row only while it still belongs to this exact job."""
+        if job.get("url") != self.state.url:
+            return False
+        row = self.state.find_row(job["format_id"])
+        if row is None or row.get("job_id") != job.get("id"):
+            return False
+        self.state.set_row(job["format_id"], **changes)
+        return True
+
+    def dispatch_locked(self):
+        while self.pending and len(self.active) < settings.get()["max_workers"]:
+            job_id = self.pending.pop(0)
+            job = self.store.get(job_id)
+            if not job or job["state"] not in ("queued", "paused"):
+                continue
+            self.active.add(job_id)
+            self.store.update(job_id, state="running", error="")
+            self.set_row(self.store.get(job_id), state="active")
+            self.start_job(job_id)
+        self.state.update(progress=self.aggregate(),
+                          busy=bool(self.scanning() or self.active or self.pending))
+
+    def run_job(self, job_id):
+        job = self.store.get(job_id)
+        control = self.controls.setdefault(job_id, {"pause": False, "cancel": False})
+        lock = None
+        try:
+            lock = android.acquire_wake_lock() if config.IS_ANDROID else None
+            root = Path(job["folder"])
+            root.mkdir(parents=True, exist_ok=True)
+            row = self.find_row(job) or {
+                "id": job["format_id"], "audio_id": job["audio_format_id"],
+                "kind": job["kind"]}
+            output = self.produce(job["url"], row, root, job_id, control,
+                                  job.get("title") or "")
+            check_control(control)
+            self.store.update(job_id, percent=95)
+            target, record = publish.publish(
+                output, row["kind"], job.get("title") or "نازل",
+                cancel_check=lambda: bool(control.get("cancel")))
+            self.store.update(job_id, state="done", percent=100,
+                              published_uri=record.get("uri", ""), error="")
+            self.set_row(job, state="done", percent=100)
+            shutil.rmtree(root, ignore_errors=True)
+            self.state.say("تم التحميل: " + publish.location_of(target))
+        except PauseRequested:
+            self.store.update(job_id, state="paused", error="متوقف مؤقتًا")
+            self.set_row(job, state="paused")
+            self.state.say("التحميل متوقف مؤقتًا")
+        except CancelRequested:
+            self.store.update(job_id, state="cancelled", percent=0, error="")
+            self.set_row(job, state="cancelled", percent=0)
+            shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+            self.state.say("تم إلغاء التحميل")
+        except Exception as error:
+            log_exception("download failed", error)
+            if is_transient_network_error(error):
+                self.store.update(job_id, state="paused", speed=0, error=_short(error))
+                self.set_row(job, state="paused")
+                self.state.say("اتقطع الاتصال؛ التحميل محفوظ وتقدر تستكمله.", bad=True)
+            else:
+                self.store.update(job_id, state="failed", error=_short(error))
+                self.set_row(job, state="failed")
+                self.state.say("فشل التحميل: " + _short(error), bad=True)
+        finally:
+            android.release_wake_lock(lock)
+            with self.lock:
+                self.active.discard(job_id)
+                self.controls.pop(job_id, None)
+                self.dispatch_locked()
+                self.state.update(progress=self.aggregate(),
+                                  busy=bool(self.scanning() or self.active or self.pending))
+                self.state.save()
+            if config.IS_ANDROID:
+                self.notify(finished=self.store.get(job_id))
+            android.detach_thread()
+
+    def pause(self, job_id):
+        result = self.pause_locked(job_id)
+        self.notify()
+        return result
+
+    def pause_locked(self, job_id):
+        with self.lock:
+            job = self.store.get(job_id)
+            if not job or job["state"] not in ("queued", "running"):
+                return False
+            if job["state"] == "queued":
+                self.pending[:] = [x for x in self.pending if x != job_id]
+                self.store.update(job_id, state="paused", speed=0)
+                self.set_row(job, state="paused")
+                return True
+            control = self.controls.get(job_id)
+            if control is None:
+                return False
+            control["pause"] = True
+            return True
+
+    def resume(self, job_id):
+        result = self.resume_locked(job_id)
+        self.notify()
+        return result
+
+    def resume_locked(self, job_id):
+        with self.lock:
+            job = self.store.get(job_id)
+            if not job or job["state"] != "paused":
+                return False
+            self.controls[job_id] = {"pause": False, "cancel": False}
+            self.store.update(job_id, state="queued", error="")
+            self.pending.append(job_id)
+            self.set_row(job, state="queued")
+            self.state.update(busy=True, status="تمت إضافة التحميل للاستكمال")
+            self.dispatch_locked()
+            return True
+
+    def cancel(self, job_id):
+        result = self.cancel_locked(job_id)
+        self.notify()
+        return result
+
+    def cancel_locked(self, job_id):
+        with self.lock:
+            job = self.store.get(job_id)
+            if not job or job["state"] in ("done", "cancelled"):
+                return False
+            if job_id in self.pending:
+                self.pending.remove(job_id)
+                self.store.update(job_id, state="cancelled", percent=0)
+                self.set_row(job, state="cancelled", percent=0)
+                shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+                return True
+            if job["state"] == "paused":
+                self.store.update(job_id, state="cancelled", percent=0, error="")
+                self.set_row(job, state="cancelled", percent=0)
+                shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+                return True
+            control = self.controls.get(job_id)
+            if control is None:
+                return False
+            control["cancel"] = True
+            self.state.say("بيتم الإلغاء...", bad=False)
+            return True
+
+    def cancel_all(self):
+        """Cancel queued and active transfers, used by the notification action."""
+        with self.lock:
+            if not (self.active or self.pending):
+                return
+            for job_id in list(self.pending):
+                job = self.store.get(job_id)
+                if job:
+                    self.store.update(job_id, state="cancelled", percent=0)
+                    self.set_row(job, state="cancelled", percent=0)
+                    shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+            self.pending.clear()
+            for job_id in list(self.active):
+                control = self.controls.get(job_id)
+                if control is not None:
+                    control["cancel"] = True
+            self.state.say("بيتم إلغاء التنزيلات...", bad=False)
+        self.notify()
+
+    def list_jobs(self):
+        return self.store.list()
+
+    def produce(self, url, row, root, job_id=None, control=None, name=""):
+        if row["kind"] != "merge":
+            if job_id:
+                self.store.update(job_id, phase="downloading")
+            suffix = "صوت" if row["kind"] == "audio" else "فيديو"
+            produced = self.fetch(url, row["id"], root / "media", suffix,
+                                  job_id, 0, 92, control)
+            return pretty_name(produced, name)
+        video = self.fetch(url, row["id"], root / "video", "فيديو",
+                           job_id, 0, 75, control)
+        check_control(control or {})
+        audio = self.fetch(url, row["audio_id"], root / "audio", "صوت",
+                           job_id, 75, 90, control)
+        check_control(control or {})
+        if job_id:
+            self.store.update(job_id, phase="finalizing")
+        self.state.say("بيكمّل الملف...")
+        if config.IS_ANDROID:
+            self.notify()
+        output = root / (video.stem.removesuffix(" (فيديو)") + ".mp4")
+        with self.merge_lock:
+            check_control(control or {})
+            muxer.merge(video, audio, output,
+                        control_check=lambda: check_control(control or {}))
+        check_control(control or {})
+        output = ensure_media(output)
+        if job_id:
+            self.store.update(job_id, phase="complete")
+        return pretty_name(output, name)
+
+
+def is_transient_network_error(error):
+    """Network interruptions are resumable; permanent extraction errors are not."""
+    message = str(error).lower()
+    return any(token in message for token in (
+        "timed out", "timeout", "connection", "network", "dns",
+        "temporary failure", "name resolution", "unreachable", "broken pipe",
+    ))

@@ -1,26 +1,22 @@
-"""Media scanning and a durable, bounded download queue."""
+"""Media scanning, extraction and transfer; the queue itself is nazel/queue.py."""
 import logging
 import re
 import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import android, config, cookies, downloads, formats, jobs, muxer, sites, storage, settings
-from .logs import log
+from . import android, config, cookies, extract, formats, jobs, muxer, native, publish, queue, sites, settings
+from .logs import log, log_exception
+from .transfer import (CancelRequested, PauseRequested, check_control,
+                       detail as _detail, ensure_media, expired_url, pretty_name,
+                       retryable, short as _short, sniff_container)
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
 media_log = logging.getLogger("nazel.yt_dlp")
-
-
-class PauseRequested(Exception):
-    pass
-
-
-class CancelRequested(Exception):
-    pass
 
 
 def extract_url(text):
@@ -52,22 +48,6 @@ def preload():
         log("yt-dlp failed to import: %r" % (error,))
 
 
-def _short(error):
-    """Return a stable Arabic user message; raw diagnostics stay in nazel.log."""
-    raw = str(error).lower()
-    if "429" in raw or "confirm you're not a bot" in raw or "sign in" in raw or "login" in raw:
-        return "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
-    if any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns", "temporary failure")):
-        return "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
-    if "unknown url" in raw or "android.net.uri" in raw or "illegalargumentexception" in raw:
-        return "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني."
-    if "javascript runtime" in raw or "js runtime" in raw:
-        return "YouTube محتاج JavaScript runtime مش موجود في النسخة الحالية."
-    if "hls" in raw or "mpeg-ts" in raw or "transport stream" in raw:
-        return "صيغة البث دي مش مدعومة للحفظ كـ MP4 على الجهاز ده."
-    return "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني."
-
-
 class Engine:
     def __init__(self, state):
         self.state = state
@@ -78,10 +58,34 @@ class Engine:
         self._queue = []
         self._active = set()
         self._controls = {}
+
+        # The runner gets the pieces it uses, not the engine: the store, the lock,
+        # the view state, the queue it drains, the controls it reads, and three
+        # callables that belong to the engine.
+        self.runner = queue.Queue(
+            store=self.job_store, state=self.state, lock=self._lock,
+            pending=self._queue, active=self._active, controls=self._controls,
+            start_job=self._start_worker, aggregate=self._aggregate_from_active,
+            scanning=lambda: self._scan_running, fetch=self.fetch,
+            merge_lock=self._merge_lock, notify=self.sync_notifications)
+
         self._scan_running = False
         self._scan_epoch = 0
+        self._extract_lock = threading.Lock()
+        self._direct = {}  # format id -> {"url", "ext", "headers"} from the fallback path
+        self._plain = {}   # format id -> {"url", "headers"} for a direct http(s) stream
+        self._share_lock = threading.Lock()
+        self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
         self._reconcile_rows()
+        # Only jobs interrupted by process death are auto-resumed. A deliberate
+        # pause or a network failure remains paused until the user resumes it.
+        self._queue.extend(
+            job["id"] for job in self.job_store.list()
+            if job["state"] == "paused" and job.get("error") == jobs.INTERRUPTED_ERROR
+        )
+        if self._queue:
+            self._dispatch_locked()
 
     @property
     def scan_running(self):
@@ -107,18 +111,16 @@ class Engine:
             self.state._bump()
 
     def options(self, url, **extra):
-        opts = {
-            "noplaylist": True, "playlist_items": "1", "quiet": True,
-            "no_warnings": True, "noprogress": True, "no_color": True,
-            "logger": media_log, "plugin_dirs": [], "windowsfilenames": True,
-            "socket_timeout": 2, "retries": 0, "fragment_retries": 0,
-            "concurrent_fragment_downloads": 4, "continuedl": True,
-        }
-        if self.state.cookie_count and cookies.path().is_file():
-            opts["cookiefile"] = str(cookies.path())
-        opts.update(sites.ydl_options(url))
-        opts.update(extra)
-        return opts
+        return extract.options(self, url, **extra)
+
+    def _extract(self, url):
+        return extract.page(self, url)
+
+    def _extract_fallback(self, url):
+        return extract.fallback(self, url)
+
+    def _refresh_stream(self, url, format_id, job_id=None):
+        return extract.refresh(self, url, format_id, job_id)
 
     def _start(self, target, *args):
         def run():
@@ -163,39 +165,48 @@ class Engine:
         return True
 
     def _scan(self, url, epoch):
+        started = time.monotonic()
+        found = False
         try:
-            import yt_dlp
-            with yt_dlp.YoutubeDL(self.options(url, skip_download=True)) as ydl:
-                info = ydl.extract_info(url, download=False)
-            entries = info.get("entries")
-            if entries is not None:
-                info = next((e for e in entries if e), {})
-            found = info.get("formats") or ([info] if info.get("url") else [])
-            rows = formats.build_rows(found, muxer.available())
-            title = str(info.get("title") or "")[:60]
-        except Exception as error:
-            log("scan failed: %r" % (error,))
-            with self._lock:
-                current = epoch == self._scan_epoch
-            if current:
-                self.state.say(sites.failure_hint(url, error) or "فشل الفحص: " + _short(error), bad=True)
-        else:
-            with self._lock:
-                current = epoch == self._scan_epoch
-            if current:
-                if rows:
-                    self.state.update(rows=rows, title=title, status="العنوان: " + title[:40])
-                    self._reconcile_rows()
-                else:
-                    self.state.say("مفيش جودات اتلاقت", bad=True)
+            try:
+                with self._extract_lock:
+                    info, rows = self._extract(url)
+            except Exception as error:
+                log_exception("scan failed", error)
+                try:
+                    info, rows = self._extract_fallback(url)
+                except Exception as second:
+                    log("fallback scan failed: %r" % (second,))
+                    with self._lock:
+                        current = epoch == self._scan_epoch
+                    if current:
+                        self.state.say(sites.failure_hint(url, error)
+                                       or "فشل الفحص: " + _short(error), bad=True)
+                    return
+                log("fallback scan used for %s" % url)
+            title = formats.clean_title(info.get("title"))[:60]
+            found = True
         finally:
             with self._lock:
                 current = epoch == self._scan_epoch
+                # The rows and the title go in under the same lock as the flag:
+                # a reader that sees scan_running False must also see the result.
                 if current:
                     self._scan_running = False
+                    if found and rows:
+                        self.state.update(rows=rows, title=title,
+                                          status="العنوان: " + title[:40])
+                    self.state.update(
+                        scan_running=False,
+                        busy=bool(self._scan_running or self._active or self._queue))
                 busy = bool(self._scan_running or self._active or self._queue)
+            log("milestone scan-done %.3f took=%.3f current=%s"
+                % (time.monotonic(), time.monotonic() - started, current))
             if current:
-                self.state.update(scan_running=False, busy=busy)
+                if found and rows:
+                    self._reconcile_rows()
+                elif found:
+                    self.state.say("مفيش جودات اتلاقت", bad=True)
             self.state.save()
 
     def download(self, row_id):
@@ -208,245 +219,248 @@ class Engine:
             if self._scan_running:
                 self.state.say("استنى الفحص يخلص", bad=True)
                 return False
-            # A failed retry is a new attempt; discard only that failed attempt's
-            # private partial folder, never any already-published media.
-            for previous in self.job_store.list():
-                if (previous["url"] == self.state.url and
-                        previous["format_id"] == str(row_id) and previous["state"] == "failed"):
-                    shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
-            folder = config.files_dir() / "jobs" / "pending"
-            job = self.job_store.create(self.state.url, row, folder, self.state.title)
-            folder = config.files_dir() / "jobs" / job["id"]
-            job = self.job_store.update(job["id"], folder=str(folder))
-            self._controls[job["id"]] = {"pause": False, "cancel": False}
-            self._queue.append(job["id"])
+            self._clear_failed(self.state.url, row["id"])
+            job = self._enqueue(row, self.state.url, self.state.title)
             self.state.set_row(row["id"], state="queued", percent=0, job_id=job["id"])
             self.state.update(busy=True, progress=self._aggregate_locked(),
                               status="في قائمة التحميل...")
             self.state.save()
             self._dispatch_locked()
+        self.sync_notifications()
         return True
 
+    def _clear_failed(self, url, format_id):
+        """A failed retry is a new attempt; discard only that attempt's partials."""
+        for previous in self.job_store.list():
+            if (previous["url"] == url and
+                    previous["format_id"] == str(format_id) and previous["state"] == "failed"):
+                shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
+
+    def _enqueue(self, row, url, title):
+        """Create a durable job for one row and put it on the queue. Caller locks."""
+        folder = config.files_dir() / "jobs" / "pending"
+        stream = (self._plain.get(str(row.get("id")))
+                  or self._direct.get(str(row.get("id"))))
+        job = self.job_store.create(url, row, folder, title, stream=stream)
+        folder = config.files_dir() / "jobs" / job["id"]
+        job = self.job_store.update(job["id"], folder=str(folder))
+        self._controls[job["id"]] = {"pause": False, "cancel": False}
+        self._queue.append(job["id"])
+        return job
+
+    # ----- share sessions: one extraction per incoming share, never the page's
+    def share_start(self, text):
+        url = extract_url(str(text or ""))
+        session = {
+            "id": uuid.uuid4().hex, "url": url,
+            "status": "scanning" if url else "failed",
+            "title": "", "thumbnail": "", "duration": 0,
+            "video": [], "audio": [],
+            "error": "" if url else "الرابط المستلم مش صالح. انسخ رابط الفيديو وحاول تاني.",
+            "job_id": "", "existing": None, "created_at": time.time(),
+        }
+        with self._share_lock:
+            self._prune_shares()
+            self._shares[session["id"]] = session
+        if url:
+            self._start(self._share_extract, session["id"], url)
+        return dict(session)
+
+    def share_get(self, session_id):
+        with self._share_lock:
+            session = self._shares.get(str(session_id))
+            return dict(session) if session else None
+
+    def share_pick(self, session_id, row_id):
+        with self._share_lock:
+            session = self._shares.get(str(session_id))
+            if session is None:
+                return {"accepted": False, "error": "انتهت الجلسة. جرّب المشاركة تاني."}
+            if session["status"] != "ready":
+                return {"accepted": False, "error": "الفحص لسه ما خلصش."}
+            row = next((r for r in session["video"] + session["audio"]
+                        if r["id"] == str(row_id)), None)
+            if row is None:
+                return {"accepted": False, "error": "الجودة دي مش متاحة."}
+            url, title = session["url"], session["title"]
+        existing = self._existing_download(url, row["id"])
+        if existing:
+            return {"accepted": False, "existing": existing,
+                    "error": "الملف ده موجود عندك بالفعل."}
+        with self._lock:
+            self._clear_failed(url, row["id"])
+            job = self._enqueue(row, url, title)
+            self._dispatch_locked()
+        self.sync_notifications()
+        with self._share_lock:
+            session = self._shares.get(str(session_id))
+            if session is not None:
+                session["status"] = "started"
+                session["job_id"] = job["id"]
+        return {"accepted": True, "job_id": job["id"]}
+
+    def _existing_download(self, url, format_id):
+        for job in self.job_store.list():
+            if (job.get("url") == url and job.get("format_id") == str(format_id)
+                    and job.get("state") == "done"):
+                return {"job_id": job["id"], "uri": job.get("published_uri", "")}
+        return None
+
+    def _fail_share(self, session_id, url, error):
+        with self._share_lock:
+            session = self._shares.get(session_id)
+            if session is not None:
+                session.update(status="failed",
+                               error=sites.failure_hint(url, error) or _short(error))
+
+    def _share_extract(self, session_id, url):
+        try:
+            with self._extract_lock:
+                info, rows = self._extract(url)
+        except Exception as error:
+            log("share scan failed: %r" % (error,))
+            try:
+                info, rows = self._extract_fallback(url)
+            except Exception as second:
+                log("fallback share scan failed: %r" % (second,))
+                self._fail_share(session_id, url, error)
+                return
+        with self._share_lock:
+            session = self._shares.get(session_id)
+            if session is None:
+                return
+            session.update(
+                title=formats.clean_title(info.get("title"))[:120],
+                thumbnail=str(info.get("thumbnail") or ""),
+                duration=int(info.get("duration") or 0),
+                video=[r for r in rows if r["kind"] != "audio"],
+                audio=[r for r in rows if r["kind"] == "audio"],
+            )
+            if rows:
+                session["status"] = "ready"
+            else:
+                session.update(status="failed", error="مفيش جودات اتلاقت للرابط ده.")
+
+    def _prune_shares(self, ttl=600):
+        now = time.time()
+        for key in [k for k, v in self._shares.items() if now - v["created_at"] > ttl]:
+            self._shares.pop(key, None)
+
+    def sync_notifications(self, finished=None):
+        """Rebuild one notification per queued, running or paused job."""
+        if not config.IS_ANDROID:
+            return
+        try:
+            pending = [job for job in self.job_store.list()
+                       if job.get("state") in ("queued", "running", "paused")]
+            android.sync_job_notifications(pending, finished)
+        except Exception as error:
+            log("notification sync failed: %r" % (error,))
+
+    _check_control = staticmethod(check_control)
+    _pretty_name = staticmethod(pretty_name)
+    _retryable = staticmethod(retryable)
+    _expired_url = staticmethod(expired_url)
+    sniff_container = staticmethod(sniff_container)
+    _ensure_media = staticmethod(ensure_media)
+
+    def _start_worker(self, job_id):
+        """Start one worker thread for a job the runner has just marked running."""
+        thread = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
+        self.worker = thread
+        thread.start()
+
+    def _aggregate_from_active(self):
+        """Average progress of the jobs running right now."""
+        running = [self.job_store.get(item) for item in self._active]
+        running = [job for job in running if job]
+        return (sum(int(job["percent"] or 0) for job in running) / len(running)
+                if running else 0.0)
+
+    # ----- the queue, reached through the engine
+    # The server, the notification receiver and the tests all drive the queue
+    # through the engine, so these stay as one-line delegations. The queue never
+    # calls back into them; it holds what it needs directly.
     def _dispatch_locked(self):
-        while self._queue and len(self._active) < settings.get()["max_workers"]:
-            job_id = self._queue.pop(0)
-            job = self.job_store.get(job_id)
-            if not job or job["state"] not in ("queued", "paused"):
-                continue
-            self._active.add(job_id)
-            self.job_store.update(job_id, state="running", error="")
-            queued_job = self.job_store.get(job_id)
-            self.state.set_row(queued_job["format_id"], state="active")
-            thread = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
-            self.worker = thread
-            thread.start()
-        self.state.update(progress=self._aggregate_locked(),
-                          busy=bool(self._scan_running or self._active or self._queue))
+        return self.runner.dispatch_locked()
 
     def _aggregate_locked(self):
-        jobs_now = [self.job_store.get(i) for i in self._active]
-        jobs_now = [j for j in jobs_now if j]
-        return (sum(int(j["percent"] or 0) for j in jobs_now) / len(jobs_now)
-                if jobs_now else 0.0)
+        return self._aggregate_from_active()
 
     def _find_row_for_job(self, job):
-        if job.get("url") != self.state.url:
-            return None
-        row = self.state.find_row(job["format_id"])
-        if row is None:
-            return None
-        return row
+        return self.runner.find_row(job)
 
-    def _run_job(self, job_id):
-        job = self.job_store.get(job_id)
-        control = self._controls.setdefault(job_id, {"pause": False, "cancel": False})
-        lock = None
-        try:
-            lock = android.acquire_wake_lock() if config.IS_ANDROID else None
-            root = Path(job["folder"])
-            root.mkdir(parents=True, exist_ok=True)
-            row = self._find_row_for_job(job) or {
-                "id": job["format_id"], "audio_id": job["audio_format_id"],
-                "kind": job["kind"]}
-            output = self._produce(job["url"], row, root, job_id, control)
-            self._check_control(control)
-            self.job_store.update(job_id, percent=95)
-            target = storage.publish(output, row["kind"])
-            try:
-                if control.get("cancel"):
-                    if config.IS_ANDROID:
-                        android.delete_content_uri(target.get("uri", ""))
-                    else:
-                        Path(target.get("path", "")).unlink(missing_ok=True)
-                    raise CancelRequested()
-            except CancelRequested:
-                raise
-            record = downloads.add(job.get("title") or "نازل", target, row["kind"])
-            self.job_store.update(job_id, state="done", percent=100,
-                                  published_uri=record.get("uri", ""), error="")
-            self.state.set_row(job["format_id"], state="done", percent=100)
-            shutil.rmtree(root, ignore_errors=True)
-            self.state.say("تم التحميل: " + str(target.get("location", target.get("display_name", "Downloads/Nazel"))))
-        except PauseRequested:
-            self.job_store.update(job_id, state="paused", error="متوقف مؤقتًا")
-            self.state.set_row(job["format_id"], state="paused")
-            self.state.say("التحميل متوقف مؤقتًا")
-        except CancelRequested:
-            self.job_store.update(job_id, state="cancelled", percent=0, error="")
-            self.state.set_row(job["format_id"], state="cancelled", percent=0)
-            shutil.rmtree(Path(job["folder"]), ignore_errors=True)
-            self.state.say("تم إلغاء التحميل")
-        except Exception as error:
-            log("download failed: %r" % (error,))
-            self.job_store.update(job_id, state="failed", error=_short(error))
-            self.state.set_row(job["format_id"], state="failed")
-            self.state.say("فشل التحميل: " + _short(error), bad=True)
-        finally:
-            android.release_wake_lock(lock)
-            with self._lock:
-                self._active.discard(job_id)
-                self._controls.pop(job_id, None)
-                self._dispatch_locked()
-                self.state.update(progress=self._aggregate_locked(),
-                                  busy=bool(self._scan_running or self._active or self._queue))
-                self.state.save()
-                remaining = bool(self._active or self._queue)
-                aggregate = self._aggregate_locked()
-            if config.IS_ANDROID:
-                if remaining:
-                    android.update_notification("بيتحمل... %d%%" % int(aggregate), aggregate)
-                else:
-                    final_job = self.job_store.get(job_id) or {}
-                    final_text = {"done": "تم التحميل", "failed": "فشل التحميل",
-                                  "cancelled": "تم الإلغاء", "paused": "متوقف مؤقتًا"}.get(
-                                      final_job.get("state"), "جاهز للتحميل")
-                    android.update_notification(final_text, 100 if final_job.get("state") == "done" else None,
-                                                finished=True)
-            android.detach_thread()
-
-    def pause(self, job_id):
-        with self._lock:
-            job = self.job_store.get(job_id)
-            if not job or job["state"] not in ("queued", "running"):
-                return False
-            if job.get("phase") == "merging":
-                return False
-            if job["state"] == "queued":
-                self._queue = [x for x in self._queue if x != job_id]
-                self.job_store.update(job_id, state="paused")
-                self.state.set_row(job["format_id"], state="paused")
-                return True
-            control = self._controls.get(job_id)
-            if control is None:
-                return False
-            control["pause"] = True
-            return True
-
-    def resume(self, job_id):
-        with self._lock:
-            job = self.job_store.get(job_id)
-            if not job or job["state"] != "paused":
-                return False
-            control = {"pause": False, "cancel": False}
-            self._controls[job_id] = control
-            self.job_store.update(job_id, state="queued", error="")
-            self._queue.append(job_id)
-            self.state.set_row(job["format_id"], state="queued")
-            self.state.update(busy=True, status="تمت إضافة التحميل للاستكمال")
-            self._dispatch_locked()
-            return True
-
-    def cancel(self, job_id):
-        with self._lock:
-            job = self.job_store.get(job_id)
-            if not job or job["state"] in ("done", "cancelled"):
-                return False
-            if job_id in self._queue:
-                self._queue.remove(job_id)
-                self.job_store.update(job_id, state="cancelled", percent=0)
-                self.state.set_row(job["format_id"], state="cancelled", percent=0)
-                shutil.rmtree(Path(job["folder"]), ignore_errors=True)
-                return True
-            if job["state"] == "paused":
-                self.job_store.update(job_id, state="cancelled", percent=0, error="")
-                self.state.set_row(job["format_id"], state="cancelled", percent=0)
-                shutil.rmtree(Path(job["folder"]), ignore_errors=True)
-                return True
-            control = self._controls.get(job_id)
-            if control is None:
-                return False
-            control["cancel"] = True
-            self.state.say("بيتم الإلغاء...", bad=False)
-            return True
-
-    def cancel_all(self):
-        """Cancel queued and active transfers, used by the notification action."""
-        with self._lock:
-            had_work = bool(self._active or self._queue)
-            if not had_work:
-                return
-            for job_id in list(self._queue):
-                job = self.job_store.get(job_id)
-                if job:
-                    self.job_store.update(job_id, state="cancelled", percent=0)
-                    self.state.set_row(job["format_id"], state="cancelled", percent=0)
-                    shutil.rmtree(Path(job["folder"]), ignore_errors=True)
-            self._queue.clear()
-            for job_id in list(self._active):
-                control = self._controls.get(job_id)
-                if control is not None:
-                    control["cancel"] = True
-            if had_work:
-                self.state.say("بيتم إلغاء التنزيلات...", bad=False)
-            no_active = not self._active
-        if no_active and had_work and config.IS_ANDROID:
-            android.update_notification("تم الإلغاء", finished=True)
-
-    def list_jobs(self):
-        return self.job_store.list()
+    def _set_job_row(self, job, **changes):
+        return self.runner.set_row(job, **changes)
 
     @staticmethod
-    def _check_control(control):
-        if control.get("cancel"):
-            raise CancelRequested()
-        if control.get("pause"):
-            raise PauseRequested()
+    def _is_transient_network_error(error):
+        return queue.is_transient_network_error(error)
 
-    def _produce(self, url, row, root, job_id=None, control=None):
-        if row["kind"] != "merge":
+    def _run_job(self, job_id):
+        return self.runner.run_job(job_id)
+
+    def pause(self, job_id):
+        return self.runner.pause(job_id)
+
+    def _pause_locked(self, job_id):
+        return self.runner.pause_locked(job_id)
+
+    def resume(self, job_id):
+        return self.runner.resume(job_id)
+
+    def _resume_locked(self, job_id):
+        return self.runner.resume_locked(job_id)
+
+    def cancel(self, job_id):
+        return self.runner.cancel(job_id)
+
+    def _cancel_locked(self, job_id):
+        return self.runner.cancel_locked(job_id)
+
+    def cancel_all(self):
+        return self.runner.cancel_all()
+
+    def list_jobs(self):
+        return self.runner.list_jobs()
+
+    def _produce(self, url, row, root, job_id=None, control=None, name=""):
+        return self.runner.produce(url, row, root, job_id, control, name)
+
+    def _fetch(self, url, format_id, folder, suffix, job_id, low, high, control):
+        """One transfer, with one repair attempt when it is worth it.
+
+        A cut connection is retried against the same URL because the URL is still
+        good. An expired media URL is not: those are refused with 403/410 and the
+        same URL will keep being refused, so the page is read again first and the
+        fresh URL is written back into the job.
+        """
+        try:
+            return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
+        except (PauseRequested, CancelRequested):
+            raise
+        except Exception as error:
+            if self._expired_url(error):
+                log("media URL refused; reading the page again: %r" % (error,))
+                if self._refresh_stream(url, format_id, job_id):
+                    return self.fetch(url, format_id, folder, suffix, job_id, low,
+                                      high, control)
+                # The page did not give a fresh URL; the ordinary repair still
+                # applies, because a 403 can also be a transient refusal.
+            if not self._retryable(error):
+                raise
+            log("retrying the transfer once after: %r" % (error,))
             if job_id:
-                self.job_store.update(job_id, phase="downloading")
-            suffix = "صوت" if row["kind"] == "audio" else "فيديو"
-            return self.fetch(url, row["id"], root / "media", suffix,
-                              job_id, 0, 92, control)
-        video = self.fetch(url, row["id"], root / "video", "فيديو",
-                           job_id, 0, 75, control)
-        self._check_control(control or {})
-        audio = self.fetch(url, row["audio_id"], root / "audio", "صوت",
-                           job_id, 75, 90, control)
-        self._check_control(control or {})
-        if job_id:
-            self.job_store.update(job_id, phase="merging")
-        self.state.say("بيدمج الفيديو والصوت...")
-        if config.IS_ANDROID:
-            with self._lock:
-                aggregate = self._aggregate_locked()
-            android.update_notification("بيدمج الفيديو والصوت...", aggregate)
-        output = root / (video.stem.removesuffix(" (فيديو)") + ".mp4")
-        with self._merge_lock:
-            self._check_control(control or {})
-            muxer.merge(video, audio, output, control_check=lambda: self._check_control(control or {}))
-        self._check_control(control or {})
-        self._validate_media(output)
-        if job_id:
-            self.job_store.update(job_id, phase="complete")
-        return output
+                self.job_store.update(job_id, phase="retrying")
+            return self.fetch(url, format_id, folder, suffix, job_id, low, high, control)
 
     def fetch(self, url, format_id, folder, suffix, job_id, low, high, control=None):
-        import yt_dlp
+        # yt-dlp is imported only where it is actually used: a format the native
+        # transfer or a site module can take never needs it.
         folder.mkdir(parents=True, exist_ok=True)
         best = [low]
         last_notification = [0.0]
+        sample = {"time": 0.0, "bytes": 0, "speed": 0.0}
 
         def progress(data):
             self._check_control(control or {})
@@ -458,53 +472,89 @@ class Engine:
                 fraction = (data.get("downloaded_bytes") or 0) / total
             elif data.get("fragment_count"):
                 fraction = (data.get("fragment_index") or 0) / data["fragment_count"]
+            report(int(data.get("downloaded_bytes") or 0), fraction)
+
+        def report(downloaded, fraction):
+            """One progress update, shared by both download paths."""
             if fraction is not None:
                 best[0] = max(best[0], low + min(1.0, fraction) * (high - low))
-                if job_id:
-                    self.job_store.update(job_id, percent=int(best[0]),
-                                          bytes=int(data.get("downloaded_bytes") or 0))
-                    job = self.job_store.get(job_id)
-                    self.state.set_row(job["format_id"], percent=int(best[0]))
-                    with self._lock:
-                        self.state.update(progress=self._aggregate_locked())
-                else:
-                    self.state.set_progress(format_id, best[0])
-                if config.IS_ANDROID:
-                    now = time.monotonic()
-                    if now - last_notification[0] >= 1.0 or fraction >= 1.0:
-                        last_notification[0] = now
-                        with self._lock:
-                            aggregate = self._aggregate_locked()
-                        android.update_notification("بيتحمل... %d%%" % int(aggregate), aggregate)
+            now = time.monotonic()
+            if not sample["time"]:
+                sample["time"], sample["bytes"] = now, downloaded
+            elif now - sample["time"] >= 0.5:
+                instant = max(0.0, (downloaded - sample["bytes"]) / (now - sample["time"]))
+                sample["speed"] = (instant if not sample["speed"]
+                                   else sample["speed"] * 0.6 + instant * 0.4)
+                sample["time"], sample["bytes"] = now, downloaded
+            if job_id:
+                self.job_store.update(job_id, percent=int(best[0]),
+                                      bytes=downloaded, speed=int(sample["speed"]))
+                job = self.job_store.get(job_id)
+                self._set_job_row(job, percent=int(best[0]))
+                with self._lock:
+                    self.state.update(progress=self._aggregate_locked())
+            else:
+                self.state.set_progress(format_id, best[0])
+            if config.IS_ANDROID and (now - last_notification[0] >= 1.0 or fraction == 1.0):
+                last_notification[0] = now
+                self.sync_notifications()
+
+        stream = (self._plain.get(str(format_id)) or self._direct.get(str(format_id)))
+        if stream is None and job_id:
+            record = self.job_store.get(job_id) or {}
+            stream = record.get("stream") or None
+        plain = stream if (stream or {}).get("via", "native") == "native" else None
+        if plain and native.available():
+            from . import native as native_transfer
+            target = folder / ("%s (%s)%s" % (plain.get("id") or "media", format_id, plain.get("ext") or "mp4"))
+            state_path = None
+            if job_id:
+                state_path = config.files_dir() / "jobs" / ("%s.parts" % job_id)
+            try:
+                native_transfer.download(
+                    plain["url"], target, plain.get("headers"),
+                    progress=lambda done, total: report(
+                        done, (done / total) if total and total > 0 else None),
+                    control=control, state_path=state_path)
+            except OSError:
+                # A pause or cancel is not a failure: let the queue classify it.
+                self._check_control(control or {})
+                raise
+            return self._ensure_media(target)
+
+        direct = self._direct.get(str(format_id))
+        if direct is None and (stream or {}).get("via") == "fallback":
+            direct = stream
+        if direct:
+            target = folder / ("%s (%s)%s" % (direct.get("id") or "media", format_id, direct["ext"]))
+            from . import fallback
+            fallback.download(
+                direct["url"], target, direct.get("headers"),
+                progress=lambda done, total: (
+                    self._check_control(control or {}),
+                    report(done, (done / total) if total else None)))
+            return self._ensure_media(target)
 
         def select(context):
             return (f for f in context.get("formats", [])
                     if str(f.get("format_id")) == str(format_id))
 
-        template = "%(title).100B [%(id).40B] (" + suffix + ").%(ext)s"
+        # The file name must not depend on the page title: a title that changes
+        # between attempts (view counters, live streams) would make yt-dlp miss
+        # the existing .part file and start the transfer over.
+        import yt_dlp
+
+        template = "%(id).40B [" + str(format_id) + "] (" + suffix + ").%(ext)s"
         opts = self.options(url, outtmpl=str(folder / template), format=select,
                             progress_hooks=[progress])
         with yt_dlp.YoutubeDL(opts) as ydl:
             code = ydl.download([url])
         outputs = [p for p in folder.iterdir() if p.is_file() and p.stat().st_size >= 1024
                    and p.suffix.lower() not in PARTIAL_SUFFIXES]
-        if code != 0 or len(outputs) != 1:
+        if len(outputs) != 1:
             raise OSError("الملف مانزلش كامل أو حجمه غير صالح")
-        self._validate_media(outputs[0])
-        return outputs[0]
-
-    @staticmethod
-    def _validate_media(path):
-        """Reject tiny placeholders and transport streams mislabeled as MP4."""
-        size = path.stat().st_size
-        if size < 1024:
-            raise OSError("الملف المستلم صغير جدًا ومش فيديو صالح")
-        suffix = path.suffix.lower()
-        with path.open("rb") as stream:
-            head = stream.read(65536)
-        if suffix in (".mp4", ".m4a", ".mov") and (len(head) < 12 or head[4:8] != b"ftyp"):
-            if head[:1] == b"G" or (len(head) > 376 and head[0] == 0x47 and head[188] == 0x47):
-                raise OSError("مصدر HLS وصل كـ MPEG-TS؛ مش هيتحفظ باسم MP4 غير صالح")
-            raise OSError("بنية ملف MP4 غير سليمة؛ الملف اترفض قبل الحفظ")
-        if suffix in (".ts", ".m2ts"):
-            raise OSError("صيغة بث MPEG-TS غير مدعومة للحفظ كملف MP4")
+        if code != 0:
+            # yt-dlp returns non-zero when it wanted a remuxer we do not ship.
+            # The bytes are on disk and valid, so keep the file.
+            log("yt-dlp exited %s but left one file; keeping it" % code)
+        return self._ensure_media(outputs[0])

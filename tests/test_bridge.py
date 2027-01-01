@@ -23,7 +23,7 @@ if HAVE_PLAYWRIGHT:
             HAVE_CHROMIUM = bool(CHROMIUM_EXECUTABLE)
     except Exception:
         HAVE_CHROMIUM = False
-GO = "#video .item:nth-child(1) .go"
+GO = "#video .nz-row:nth-child(1) .go"
 
 
 @unittest.skipUnless(HAVE_PLAYWRIGHT and HAVE_CHROMIUM, "Playwright Chromium is not installed")
@@ -53,7 +53,7 @@ class BridgeTest(TempHomeTest):
                 if "ERR_BLOCKED_BY_ADMINISTRATOR" in str(error):
                     self.skipTest("system Chromium policy blocks the loopback test server")
                 raise
-            page.wait_for_function("document.querySelectorAll('#video .item').length === 2")
+            page.wait_for_function("document.querySelectorAll('#video .nz-row').length === 2")
             self.assertEqual(page.inner_text("#count-audio"), "1")
             self.assertIn("تجربة", page.inner_text("#status"))
             self.assertEqual(page.evaluate("document.documentElement.dir"), "rtl")
@@ -62,12 +62,12 @@ class BridgeTest(TempHomeTest):
             self.assertEqual(page.evaluate("document.getElementById('bar').style.width"), "42%")
 
             # Landscape uses a two-column app layout; the controls and lists separate.
-            controls = page.locator(".input-card").bounding_box()
-            formats = page.locator(".formats-column").bounding_box()
+            controls = page.locator("#screen-download > .nz-surface").first.bounding_box()
+            formats = page.locator("#formats-area").bounding_box()
             self.assertNotEqual(round(controls["x"]), round(formats["x"]))
-            self.assertFalse(page.locator("#cookies-card").is_visible())
+            self.assertFalse(page.locator("#cookie-text").is_visible())
             page.click('[data-screen="settings"]')
-            self.assertTrue(page.locator("#cookies-card").is_visible())
+            self.assertTrue(page.locator("#cookie-text").is_visible())
             page.go_back()
             self.assertTrue(page.locator("#screen-download").is_visible())
 
@@ -81,6 +81,16 @@ class BridgeTest(TempHomeTest):
             page.wait_for_timeout(1500)
             self.assertLessEqual(len(polls) - before, 1)
 
+            # Rows update in place while they are on screen.
+            node = page.query_selector(GO)
+            state.set_row("137", state="active", percent=37)
+            page.wait_for_function("document.querySelector('%s').textContent === '37%%'" % GO)
+            self.assertTrue(node.evaluate("n => n.isConnected"), "row was rebuilt")
+            state.set_row("137", state="done", percent=100)
+            page.wait_for_function("document.querySelector('%s').textContent === 'تم'" % GO)
+            state.set_row("137", state="idle", percent=0)
+            page.wait_for_function("document.querySelector('%s').textContent !== 'تم'" % GO)
+
             page.click(GO)
             self.assertTrue(got.wait(5))
             self.assertEqual(tapped, ["137"])
@@ -90,8 +100,8 @@ class BridgeTest(TempHomeTest):
             page.wait_for_function(
                 "document.querySelector('#screen-downloads').classList.contains('active')")
             self.assertEqual(page.locator("#url").input_value(), "")
-            self.assertEqual(page.evaluate("document.querySelectorAll('#video .item').length"), 0)
-            self.assertEqual(page.evaluate("document.querySelectorAll('#audio .item').length"), 0)
+            self.assertEqual(page.evaluate("document.querySelectorAll('#video .nz-row').length"), 0)
+            self.assertEqual(page.evaluate("document.querySelectorAll('#audio .nz-row').length"), 0)
             self.assertEqual(errors, [])
             browser.close()
 

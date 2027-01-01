@@ -23,6 +23,7 @@ class State:
         self.rows = []
         self.cookie_count = 0
         self.cookie_status = ""
+        self.pending_screen = ""
 
     def _bump(self):
         self.version += 1
@@ -77,12 +78,14 @@ class State:
             for row in self.rows:
                 target = audio if row["kind"] == "audio" else video
                 item = {name: row[name] for name in ROW_FIELDS}
+                item["recommended"] = bool(row.get("recommended"))
                 target.append(item)
             return {
                 "version": self.version, "busy": self.busy, "scan_running": self.scan_running, "status": self.status,
                 "status_bad": self.status_bad, "progress": self.progress,
                 "url": self.url, "title": self.title,
                 "cookie_count": self.cookie_count, "cookie_status": self.cookie_status,
+                "pending_screen": self.pending_screen,
                 "video": video, "audio": audio,
             }
 
@@ -107,6 +110,13 @@ class State:
                 pass
 
     def restore(self):
+        """Come back with a clean scan screen; only the interruption notice stays.
+
+        A saved scan belongs to a page that no longer exists after a restart:
+        showing its title and qualities again invites starting a download on a
+        list the app has not re-checked. Paused jobs live in the job store and
+        are resumed from the downloads screen instead.
+        """
         try:
             data = json.loads(files.read_private(STATE_FILE))
             rows = [dict(row) for row in data["rows"]]
@@ -115,12 +125,8 @@ class State:
                     return False
         except (ValueError, KeyError, TypeError):
             return False
-        interrupted = bool(data.get("busy"))
-        for row in rows:
-            if row["state"] == "active":
-                row.update(state="failed", percent=0)
-                interrupted = True
-        self.update(rows=rows, url=data.get("url", ""), title=data.get("title", ""),
-                    status=INTERRUPTED if interrupted else data.get("status", ""),
+        interrupted = bool(data.get("busy")) or any(row["state"] == "active" for row in rows)
+        self.update(rows=[], url="", title="",
+                    status=INTERRUPTED if interrupted else "",
                     status_bad=interrupted, busy=False, progress=0.0)
         return True

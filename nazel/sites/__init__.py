@@ -33,6 +33,23 @@ def for_url(url):
     return None
 
 
+def extract(url):
+    """A site module's own extraction, or None to let yt-dlp do it.
+
+    A module may define `extract(url)` returning {id, title, formats} with plain
+    http(s) URLs. Anything it declines, raises on, or does not implement falls
+    through to the generic extractor.
+    """
+    module = for_url(url)
+    quick = getattr(module, "extract", None) if module is not None else None
+    if quick is None:
+        return None
+    try:
+        return quick(url)
+    except Exception:
+        return None
+
+
 def failure_hint(url, error=None):
     module = for_url(url)
     if module is None:

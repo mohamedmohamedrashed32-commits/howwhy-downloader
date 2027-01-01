@@ -1,0 +1,145 @@
+"""A second, dependency-free extraction path, used only when yt-dlp fails.
+
+Nothing here is imported at startup: the module is loaded the first time a scan
+or a download actually needs it, so it costs no launch time and no APK bytes
+beyond its own text.
+
+The path is deliberately simple. It reads the page the user pasted, pulls the
+video URLs the page itself advertises (Open Graph, JSON-LD, a plain <video>
+tag), and downloads one of them directly with a ranged HTTP request. That
+covers pages yt-dlp's extractors refuse or have not caught up with, and it
+gives the queue a real resumable transfer instead of a second failure.
+"""
+import hashlib
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+USER_AGENT = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+MAX_PAGE_BYTES = 3 * 1024 * 1024
+TIMEOUT = 10
+CHUNK = 64 * 1024
+HEADERS = {"User-Agent": USER_AGENT, "Accept-Language": "ar,en;q=0.8"}
+
+TITLE = re.compile(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']{1,300})', re.I)
+TITLE_ALT = re.compile(r"<title[^>]*>([^<]{1,300})</title>", re.I)
+VIDEO_TAGS = (
+    re.compile(r'<meta[^>]+property=["\']og:video(?::secure_url|:url)?["\'][^>]+content=["\']([^"\']+)', re.I),
+    re.compile(r'"contentUrl"\s*:\s*"([^"]+)"', re.I),
+    re.compile(r'<video[^>]+src=["\']([^"\']+)', re.I),
+    re.compile(r'<source[^>]+src=["\']([^"\']+)', re.I),
+    # TikTok and Instagram carry their streams in page JSON.
+    re.compile(r'"(?:playAddr|downloadAddr)"\s*:\s*"([^"]+)"'),
+    # Facebook names the same thing differently in its own page JSON.
+    re.compile(r'"(?:playable_url|playable_url_quality_hd|browser_native_hd_url|browser_native_sd_url)"\s*:\s*"([^"]+)"'),
+    re.compile(r'"(?:hd_src|sd_src)"\s*:\s*"([^"]+)"'),
+)
+CONTAINERS = (
+    (".m3u8", "mp4"), (".mp4", "mp4"), (".m4v", "mp4"), (".webm", "webm"),
+    (".mkv", "mkv"), (".mov", "mov"), (".m4a", "m4a"), (".mp3", "mp3"),
+    (".ogg", "ogg"), (".opus", "opus"), (".aac", "aac"), (".ts", "ts"),
+)
+
+
+def _unescape(value):
+    return (value.replace("\\/", "/").replace("\\u0026", "&")
+                 .replace("&amp;", "&").strip())
+
+
+def _container(url):
+    path = url.split("?", 1)[0].lower()
+    for suffix, name in CONTAINERS:
+        if path.endswith(suffix):
+            return name
+    return "mp4"
+
+
+def fetch_page(url, timeout=TIMEOUT):
+    request = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = response.read(MAX_PAGE_BYTES)
+        charset = response.headers.get_content_charset() or "utf-8"
+    return body.decode(charset, "replace")
+
+
+def candidates(page):
+    """Every media URL the page advertises, de-duplicated, in page order."""
+    found, seen = [], set()
+    for pattern in VIDEO_TAGS:
+        for match in pattern.finditer(page):
+            url = _unescape(match.group(1))
+            if not url.lower().startswith(("http://", "https://")):
+                continue
+            if url in seen:
+                continue
+            seen.add(url)
+            found.append(url)
+    return found
+
+
+def head_size(url, timeout=TIMEOUT):
+    """Content-Length when the server offers one, so the row can show a size."""
+    try:
+        request = urllib.request.Request(url, headers=HEADERS, method="HEAD")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.headers.get("Content-Length") or 0)
+    except Exception:
+        return 0
+
+
+def search(url, timeout=TIMEOUT):
+    """Return an info dict shaped like yt-dlp's, or raise when nothing is found."""
+    page = fetch_page(url, timeout)
+    match = TITLE.search(page) or TITLE_ALT.search(page)
+    title = _unescape(match.group(1)) if match else ""
+    formats, seen = [], set()
+    for candidate in candidates(page):
+        format_id = "direct-" + hashlib.sha1(candidate.encode("utf-8")).hexdigest()[:10]
+        if format_id in seen:
+            continue
+        seen.add(format_id)
+        formats.append({
+            "format_id": format_id,
+            "ext": _container(candidate),
+            "protocol": "https",
+            "url": candidate,
+            "vcodec": None,
+            "acodec": None,
+            "height": 0,
+            "filesize": head_size(candidate, timeout),
+            "http_headers": dict(HEADERS),
+        })
+    if not formats:
+        raise OSError("مفيش ملف فيديو ظاهر في الصفحة دي")
+    return {"id": hashlib.sha1(url.encode("utf-8")).hexdigest()[:11], "title": title,
+            "formats": formats, "extractor": "fallback", "duration": 0}
+
+
+def download(url, target, headers=None, progress=None, timeout=TIMEOUT):
+    """Fetch one media URL into `target`, resuming a leftover .part file."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    start = part.stat().st_size if part.exists() else 0
+    request = urllib.request.Request(url, headers=dict(headers or HEADERS))
+    if start:
+        request.add_header("Range", "bytes=%d-" % start)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        resumed = start and getattr(response, "status", 200) == 206
+        if not resumed:
+            start = 0
+        total = int(response.headers.get("Content-Length") or 0) + start
+        done = start
+        with part.open("ab" if resumed else "wb") as stream:
+            while True:
+                block = response.read(CHUNK)
+                if not block:
+                    break
+                stream.write(block)
+                done += len(block)
+                if progress is not None:
+                    progress(done, total)
+    part.replace(target)
+    return target

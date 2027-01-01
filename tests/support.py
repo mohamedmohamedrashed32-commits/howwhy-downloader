@@ -35,7 +35,9 @@ class TempHomeTest(unittest.TestCase):
     """Every test gets its own HOME and private files dir."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
+        # Worker threads can still be finishing when a test ends; a leftover
+        # file must not turn a green run red.
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         changes = {"HOME": str(self.home), "NAZEL_HOME": str(self.home / "app")}

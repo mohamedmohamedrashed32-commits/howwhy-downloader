@@ -12,20 +12,86 @@ from .logs import log
 from .state import State
 
 PORT_FILE = "port.txt"
-SERVICE_WAIT_SECONDS = 8.0
+SERVICE_WAIT_SECONDS = 6.0
+SECOND_WAIT_SECONDS = 10.0
+WARMUP_DELAY_SECONDS = 10.0
+
+COMMAND_PREFIX = "notification-command"
+
+
+def apply_notification_commands(engine, folder=None):
+    """Apply every command the notification buttons wrote, oldest first.
+
+    Each button press lands in its own file, so two quick taps can never
+    overwrite each other the way one shared file could.
+    """
+    folder = folder or config.files_dir()
+    paths = sorted(folder.glob(COMMAND_PREFIX + "*.txt"), key=lambda item: item.name)
+    applied = 0
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        for line in lines:
+            command = line.strip()
+            if not command:
+                continue
+            if command == "cancel-all":
+                engine.cancel_all()
+                applied += 1
+                continue
+            verb, _, job_id = command.partition(":")
+            if not job_id:
+                continue
+            if verb == "pause":
+                engine.pause(job_id)
+            elif verb == "resume":
+                engine.resume(job_id)
+            elif verb == "cancel":
+                engine.cancel(job_id)
+            else:
+                continue
+            applied += 1
+    return applied
+
+
+def _warm_up(running=None):
+    """Load the heavy downloader only once the page has asked for its state.
+
+    A fixed delay was a guess: on a slow phone it could still overlap the first
+    frame, and on a fast one it wasted time. The page's first /api/state is the
+    signal that it is up, with a ceiling so the engine never stays cold forever.
+    """
+    if running is not None:
+        ready = getattr(running, "first_state", None)
+        if ready is not None and not ready.wait(WARMUP_DELAY_SECONDS):
+            log("warm-up: no state request after %.1fs, loading anyway" % WARMUP_DELAY_SECONDS)
+    engine.preload()
+    log("milestone engine-loaded %.3f" % time.monotonic())
 
 
 def serve():
-    """Build the state and engine and start serving them."""
+    """Build the state and engine and start serving them.
+
+    The page must be able to load before anything optional is ready: serving
+    starts first, and the yt-dlp import (seconds of CPU on the phone) runs
+    afterwards on an idle thread instead of holding up the first frame.
+    """
     state = State()
     state.restore()
     cookies.refresh(state)
     worker_engine = engine.Engine(state)
+    worker_engine.sync_notifications()
     running = server.start(worker_engine, files.load_token())
     running.engine = worker_engine
     log("milestone service-serving %.3f" % time.monotonic())
     files.write_private(PORT_FILE, "%d\n" % running.port)
-    threading.Thread(target=engine.preload, daemon=True).start()
+    threading.Thread(target=_warm_up, args=(running,), daemon=True).start()
     return running
 
 
@@ -43,9 +109,10 @@ def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
 
 
 def _sleep_forever(running=None):
-    """Keep the process alive; the service owns the persistent server."""
+    """Keep the process alive and answer the calls waiting for the main thread."""
     while True:
-        time.sleep(3600)
+        android.pump_main()
+        time.sleep(0.02)
 
 
 def run_service():
@@ -54,14 +121,9 @@ def run_service():
     android.post_notification("جاهز للتحميل")
     running = serve()
     def watch_notification_commands():
-        command_file = config.files_dir() / "notification-command.txt"
         while True:
             try:
-                command = command_file.read_text(encoding="utf-8").strip()
-                if command:
-                    command_file.write_text("", encoding="utf-8")
-                    if command == "cancel-all":
-                        running.engine.cancel_all()
+                apply_notification_commands(running.engine)
             except OSError:
                 pass
             time.sleep(0.25)
@@ -75,14 +137,30 @@ def run_activity():
     token = files.load_token()  # created before the service can race for it
     port = 0
     if config.IS_ANDROID:
-        android.show_splash()
+        # The activity already painted the app's own shell from the APK; keep it
+        # on screen instead of replacing it with a different splash.
         android.init()
+        # Start Python first and ask for notifications while it boots, so the
+        # permission dialog is not dead time in front of the window.
+        started = android.start_service()
         android.ask_notification_permission()
         shared_text = android.get_shared_text()
         if shared_text:
             files.write_private("pending-share.txt", shared_text)
-        if android.start_service():
+        launch_screen = android.get_launch_screen()
+        if launch_screen:
+            files.write_private("pending-screen.txt", launch_screen)
+        if started:
             port = wait_for_service()
+            if not port:
+                # Started but slow: wait once more. Serving from the activity
+                # while the service is still coming up would give two engines
+                # and two queues over one jobs.json.
+                port = wait_for_service(SECOND_WAIT_SECONDS)
+            if not port:
+                log("service started but never answered; not serving a second engine")
+                android.show_error("الخدمة مااشتغلتش. اقفل التطبيق وافتحه تاني.")
+                _sleep_forever()
         if not port:
             log("no background service; serving from the activity")
     if not port:

@@ -1,0 +1,712 @@
+package com.nazel.downloader;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Segmented native byte transfer.
+ *
+ * <p>The file is split into up to four byte ranges and each range is fetched by
+ * its own connection straight into its offset inside one preallocated
+ * {@code <target>.part} file, so nothing is ever concatenated at the end. Each
+ * segment's progress is checkpointed to {@code <target>.part.state} while it
+ * runs and again when the transfer stops, so a pause, a dropped connection or a
+ * force-stop resumes every segment from where that segment stopped instead of
+ * starting the file over.
+ *
+ * <p>Python only watches {@link #bytes()} and {@link #total()} twice a second,
+ * so the transfer never crosses the bridge per chunk.
+ */
+public final class NativeDownloader {
+
+    private static final int MAX_SEGMENTS = 4;
+    // aria2's own floor: a split below this is not worth a connection.
+    private static final long MIN_SEGMENT_BYTES = 8L << 20;
+    private static final long CHECKPOINT_MS = 800L;
+    private static final long GROW_INTERVAL_MS = 2000L;
+    private static final double GROWTH_THRESHOLD = 1.10;
+    private static final int TIMEOUT_MS = 20000;
+    private static final int BUFFER_BYTES = 64 * 1024;
+    private static final int ATTEMPTS = 3;
+    private static final String STATE_VERSION = "nazel-segments-2";
+    private static final String OLD_STATE_VERSION = "nazel-segments-1";
+
+    private final java.util.concurrent.atomic.AtomicLong downloaded =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile long total = -1L;
+    private volatile String error = "";
+    private volatile boolean pauseRequested = false;
+    private volatile boolean cancelRequested = false;
+    private volatile boolean running = false;
+
+    private final List<Segment> segments = new ArrayList<Segment>();
+    private File partFile;
+    private File stateFile;
+    private String url = "";
+    private String userAgent = "";
+    private String referer = "";
+    private String tag = "";
+    private boolean ranged = false;
+
+    /** Bytes on disk across every segment. */
+    public long bytes() {
+        return downloaded.get();
+    }
+
+    /** Total size in bytes, or -1 when the server did not say. */
+    public long total() {
+        return total;
+    }
+
+    /** The last failure as text; empty while it is fine. */
+    public String error() {
+        return error;
+    }
+
+    public boolean running() {
+        return running;
+    }
+
+    public void pause() {
+        pauseRequested = true;
+    }
+
+    public void resume() {
+        pauseRequested = false;
+    }
+
+    public void cancel() {
+        cancelRequested = true;
+        pauseRequested = false;
+    }
+
+    /** One byte range of the file and how much of it is already on disk. */
+    private static final class Segment {
+        final long start;
+        // Volatile: the grower carves a new range off the tail of a running
+        // segment, and the worker has to see the shorter end and stop there.
+        volatile long end;
+        volatile long done;
+        volatile String failure = "";
+
+        Segment(long start, long end, long done) {
+            this.start = start;
+            this.end = end;
+            this.done = done;
+        }
+
+        long length() {
+            return end < 0 ? -1L : (end - start + 1L);
+        }
+
+        boolean complete() {
+            return end >= 0 && done >= length();
+        }
+    }
+
+    /**
+     * Download {@code url} into {@code path}, resuming what is already on disk.
+     *
+     * @return true only when the whole file is on disk under {@code path}.
+     */
+    public boolean start(String url, String path, String userAgent, String referer) {
+        return start(url, path, userAgent, referer, "");
+    }
+
+    /**
+     * Same transfer, with the segment state kept at {@code statePath} instead of
+     * next to the partial file, so the job store owns it and a cleanup of the
+     * job folder cannot lose the resume information.
+     */
+    public boolean start(String url, String path, String userAgent, String referer,
+                         String statePath) {
+        if (running) {
+            error = "التحميل شغال بالفعل";
+            return false;
+        }
+        running = true;
+        downloaded.set(0L);
+        total = -1L;
+        error = "";
+        pauseRequested = false;
+        cancelRequested = false;
+        this.url = url == null ? "" : url;
+        this.userAgent = userAgent == null ? "" : userAgent;
+        this.referer = referer == null ? "" : referer;
+        partFile = new File(path + ".part");
+        stateFile = (statePath == null || statePath.isEmpty())
+                ? new File(path + ".part.state") : new File(statePath);
+        segments.clear();
+
+        try {
+            Probe probe = probe();
+            total = probe.total;
+            tag = probe.tag;
+            ranged = probe.ranged;
+            List<Segment> saved = loadState(probe);
+            if (saved != null) {
+                segments.addAll(saved);
+            } else {
+                // Nothing on disk can be trusted: a different size, a different
+                // ETag or a different URL. Drop the partial instead of leaving
+                // its tail behind for the new segments to write over.
+                if (partFile.exists() && !partFile.delete()) {
+                    error = "مقدرتش أمسح الملف الناقص";
+                    return false;
+                }
+                plan(probe.ranged);
+            }
+            preparePart();
+            recount();
+            if (complete()) {
+                return finish();
+            }
+            run();
+            if (cancelRequested) {
+                return false;
+            }
+            if (pauseRequested) {
+                saveState();
+                return false;
+            }
+            if (!error.isEmpty()) {
+                saveState();
+                return false;
+            }
+            if (total > 0L && !complete()) {
+                error = "الملف مانزلش كامل";
+                saveState();
+                return false;
+            }
+            // With no known length there is no segment to "complete": the stream
+            // ending without an error is the whole answer.
+            return finish();
+        } catch (Exception failure) {
+            error = describe(failure);
+            // Nothing was planned, so there is nothing to record: writing here
+            // would replace a good segment map with an empty one and throw away
+            // everything already downloaded.
+            if (!segments.isEmpty()) {
+                saveState();
+            }
+            return false;
+        } finally {
+            running = false;
+        }
+    }
+
+    private static final class Probe {
+        long total = -1L;
+        String tag = "";
+        boolean ranged = false;
+    }
+
+    private Probe probe() throws IOException {
+        HttpURLConnection connection = open(url);
+        try {
+            connection.setRequestProperty("Range", "bytes=0-0");
+            int code = connection.getResponseCode();
+            if (code >= 400) {
+                throw new IOException("HTTP " + code + " " + url);
+            }
+            Probe probe = new Probe();
+            probe.tag = tagOf(connection);
+            String contentRange = connection.getHeaderField("Content-Range");
+            String length = connection.getHeaderField("Content-Length");
+            if (code == 206 && contentRange != null && contentRange.indexOf('/') > 0) {
+                probe.total = parseLong(contentRange.substring(contentRange.indexOf('/') + 1), -1L);
+                probe.ranged = probe.total > 0L;
+            } else if (code == 200 && length != null) {
+                probe.total = parseLong(length, -1L);
+                probe.ranged = false;
+            }
+            // A 206 without Content-Range tells us the length of this range, not
+            // of the file, so nothing can be planned from it: total stays -1 and
+            // the transfer runs as one unknown-length stream.
+            return probe;
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private void plan(boolean ranged) {
+        // Start with one connection and let run() carve the rest while the link
+        // proves it can use them. A fixed split cannot know the link.
+        segments.add(new Segment(0L, (ranged && total > 0L) ? total - 1L : -1L, 0L));
+    }
+
+    private void preparePart() throws IOException {
+        File folder = partFile.getParentFile();
+        if (folder != null && !folder.isDirectory()) {
+            folder.mkdirs();
+        }
+        if (total > 0L) {
+            RandomAccessFile file = new RandomAccessFile(partFile, "rw");
+            try {
+                if (file.length() != total) {
+                    file.setLength(total);
+                }
+            } finally {
+                file.close();
+            }
+        }
+    }
+
+    private void run() throws InterruptedException {
+        final List<Thread> workers = new ArrayList<Thread>();
+        // A resumed transfer already has several ranges on disk: every one of
+        // them gets its worker back, not just the first.
+        for (int index = 0; index < segments.size(); index++) {
+            if (!segments.get(index).complete()) {
+                startWorker(workers, segments.get(index), index);
+            }
+        }
+        long lastSample = System.currentTimeMillis();
+        long lastBytes = downloaded.get();
+        double lastGain = 0.0;
+        boolean held = false;
+        while (true) {
+            if (cancelRequested || pauseRequested || !error.isEmpty()) {
+                break;
+            }
+            if (complete()) {
+                break;
+            }
+            Thread.sleep(GROW_INTERVAL_MS);
+            long now = System.currentTimeMillis();
+            long bytes = downloaded.get();
+            double elapsed = (now - lastSample) / 1000.0;
+            double throughput = elapsed > 0 ? (bytes - lastBytes) / elapsed : 0.0;
+            lastSample = now;
+            lastBytes = bytes;
+            if (ranged && !held && total > 0L && segments.size() < MAX_SEGMENTS
+                    && remaining() > MIN_SEGMENT_BYTES * segments.size()
+                    && (lastGain <= 0.0 || throughput > lastGain * GROWTH_THRESHOLD)) {
+                Segment carved = carveTail();
+                if (carved != null) {
+                    lastGain = throughput;
+                    startWorker(workers, carved, segments.size() - 1);
+                    log("segment " + segments.size() + " opened at "
+                            + Math.round(throughput / 1024.0) + " kB/s");
+                }
+            } else if (lastGain > 0.0 && throughput <= lastGain * GROWTH_THRESHOLD) {
+                // More connections did not buy more throughput: hold where we are.
+                held = true;
+            }
+        }
+        for (Thread worker : workers) {
+            worker.join();
+        }
+    }
+
+    private void startWorker(List<Thread> workers, final Segment segment, int index) {
+        Thread worker = new Thread(new Runnable() {
+            public void run() {
+                fetch(segment);
+            }
+        }, "nazel-segment-" + index);
+        worker.setDaemon(true);
+        workers.add(worker);
+        worker.start();
+    }
+
+    /** Take the tail of the largest unfinished range, or null when none fits. */
+    private Segment carveTail() {
+        Segment biggest = null;
+        for (Segment segment : segments) {
+            if (segment.end < 0L || segment.complete()) {
+                continue;
+            }
+            long left = segment.end - (segment.start + segment.done) + 1L;
+            if (left >= 2L * MIN_SEGMENT_BYTES
+                    && (biggest == null || left > biggest.end - biggest.start)) {
+                biggest = segment;
+            }
+        }
+        if (biggest == null) {
+            return null;
+        }
+        long tail = Math.max(MIN_SEGMENT_BYTES,
+                             (biggest.end - (biggest.start + biggest.done) + 1L) / 2L);
+        long cut = biggest.end - tail;
+        if (cut < biggest.start + biggest.done) {
+            return null;
+        }
+        long oldEnd = biggest.end;
+        biggest.end = cut;
+        Segment carved = new Segment(cut + 1L, oldEnd, 0L);
+        segments.add(carved);
+        saveState();
+        return carved;
+    }
+
+    private long remaining() {
+        long left = 0L;
+        for (Segment segment : segments) {
+            if (segment.end < 0L) {
+                continue;
+            }
+            left += Math.max(0L, segment.end - (segment.start + segment.done) + 1L);
+        }
+        return left;
+    }
+
+    private static void log(String text) {
+        // Logcat, through the same tag the Python side uses.
+        android.util.Log.i("nazel", text);
+    }
+
+    private void fetch(Segment segment) {
+        int attempt = 0;
+        while (attempt < ATTEMPTS) {
+            if (cancelRequested || pauseRequested || !error.isEmpty()) {
+                return;
+            }
+            HttpURLConnection connection = null;
+            RandomAccessFile file = null;
+            try {
+                connection = open(url);
+                if (ranged && segment.end >= 0L) {
+                    long from = segment.start + segment.done;
+                    connection.setRequestProperty("Range", "bytes=" + from + "-" + segment.end);
+                }
+                int code = connection.getResponseCode();
+                if (code >= 400) {
+                    segment.failure = "HTTP " + code;
+                    if (code != 408 && code != 429 && code < 500) {
+                        error = segment.failure;
+                        return;
+                    }
+                    attempt++;
+                    backoff(attempt);
+                    continue;
+                }
+                if (ranged && segment.end >= 0L && code != 206) {
+                    // The server answered a range request with the whole file;
+                    // writing it at an offset would corrupt the result.
+                    error = "السيرفر مايدعمش التجزئة";
+                    return;
+                }
+                file = new RandomAccessFile(partFile, "rw");
+                if (segment.end >= 0L) {
+                    file.seek(segment.start + segment.done);
+                } else {
+                    file.seek(file.length());
+                }
+                InputStream stream = connection.getInputStream();
+                byte[] buffer = new byte[BUFFER_BYTES];
+                long since = System.currentTimeMillis();
+                int read;
+                while ((read = stream.read(buffer)) > 0) {
+                    if (cancelRequested || pauseRequested) {
+                        saveState();
+                        return;
+                    }
+                    if (segment.end >= 0L) {
+                        // The grower may have carved this range's tail away while
+                        // this request was in flight: never write past the end it
+                        // now has, or the two ranges overwrite each other.
+                        long room = segment.end - (segment.start + segment.done) + 1L;
+                        if (room <= 0L) {
+                            saveState();
+                            return;
+                        }
+                        if (read > room) {
+                            read = (int) room;
+                        }
+                    }
+                    file.write(buffer, 0, read);
+                    segment.done += read;
+                    downloaded.addAndGet(read);
+                    long now = System.currentTimeMillis();
+                    if (now - since >= CHECKPOINT_MS) {
+                        saveState();
+                        since = now;
+                    }
+                }
+                saveState();
+                if (segment.end < 0L || segment.done >= segment.length()) {
+                    return;
+                }
+                attempt++;
+                backoff(attempt);
+            } catch (Exception failure) {
+                if (cancelRequested || pauseRequested) {
+                    saveState();
+                    return;
+                }
+                segment.failure = describe(failure);
+                attempt++;
+                if (attempt >= ATTEMPTS) {
+                    error = segment.failure;
+                    return;
+                }
+                backoff(attempt);
+            } finally {
+                if (file != null) {
+                    try {
+                        file.close();
+                    } catch (IOException ignored) {
+                        // the bytes are already on disk
+                    }
+                }
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }
+        if (!segment.complete() && error.isEmpty()) {
+            error = segment.failure.isEmpty() ? "الشبكة قطعت التحميل" : segment.failure;
+        }
+    }
+
+    private void backoff(int attempt) {
+        try {
+            Thread.sleep(400L * attempt);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private boolean complete() {
+        for (Segment segment : segments) {
+            if (!segment.complete()) {
+                return false;
+            }
+        }
+        return !segments.isEmpty();
+    }
+
+    private void recount() {
+        long sum = 0L;
+        for (Segment segment : segments) {
+            sum += segment.done;
+        }
+        downloaded.set(sum);
+    }
+
+    private boolean finish() throws IOException {
+        if (total > 0L && downloaded.get() < total) {
+            error = "الملف مانزلش كامل";
+            return false;
+        }
+        if (total > 0L && partFile.isFile() && partFile.length() != total) {
+            // A counter can agree with itself while the file on disk does not.
+            error = "حجم الملف على الجهاز مش مطابق";
+            return false;
+        }
+        String path = partFile.getAbsolutePath();
+        path = path.substring(0, path.length() - ".part".length());
+        File target = new File(path);
+        if (target.exists() && !target.delete()) {
+            error = "ماقدرتش أستبدل الملف القديم";
+            return false;
+        }
+        if (!partFile.renameTo(target)) {
+            error = "ماقدرتش أحفظ الملف";
+            return false;
+        }
+        if (stateFile.exists()) {
+            stateFile.delete();
+        }
+        return true;
+    }
+
+    private HttpURLConnection open(String address) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setConnectTimeout(TIMEOUT_MS);
+        connection.setReadTimeout(TIMEOUT_MS);
+        connection.setInstanceFollowRedirects(true);
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        if (!userAgent.isEmpty()) {
+            connection.setRequestProperty("User-Agent", userAgent);
+        }
+        if (!referer.isEmpty()) {
+            connection.setRequestProperty("Referer", referer);
+        }
+        return connection;
+    }
+
+    private static String tagOf(HttpURLConnection connection) {
+        String etag = connection.getHeaderField("ETag");
+        if (etag != null && !etag.isEmpty()) {
+            return etag.replace('\n', ' ').replace('\r', ' ');
+        }
+        String modified = connection.getHeaderField("Last-Modified");
+        if (modified != null && !modified.isEmpty()) {
+            return modified.replace('\n', ' ').replace('\r', ' ');
+        }
+        return "-";
+    }
+
+    // --- segment state on disk -------------------------------------------------
+
+    private synchronized void saveState() {
+        if (stateFile == null) {
+            return;
+        }
+        File temp = new File(stateFile.getAbsolutePath() + ".tmp");
+        BufferedWriter writer = null;
+        try {
+            writer = new BufferedWriter(new FileWriter(temp));
+            writer.write(STATE_VERSION);
+            writer.write("\nurl=" + url);
+            writer.write("\ntotal=" + total);
+            writer.write("\ntag=" + tag);
+            writer.write("\nranged=" + (ranged ? "1" : "0"));
+            writer.write("\nsegments=" + segments.size());
+            writer.write("\n");
+            for (Segment segment : segments) {
+                writer.write("seg=" + segment.start + " " + segment.end + " " + segment.done + "\n");
+            }
+            writer.close();
+            writer = null;
+            if (stateFile.exists()) {
+                stateFile.delete();
+            }
+            if (!temp.renameTo(stateFile)) {
+                // The next checkpoint will try again; the bytes on disk are safe.
+                temp.delete();
+            }
+        } catch (Exception ignored) {
+            if (writer != null) {
+                try {
+                    writer.close();
+                } catch (Exception alsoIgnored) {
+                    // nothing else to do
+                }
+            }
+            temp.delete();
+        }
+    }
+
+    private List<Segment> loadState(Probe probe) {
+        if (stateFile == null || !stateFile.isFile()) {
+            return null;
+        }
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new FileReader(stateFile));
+            String version = reader.readLine();
+            boolean migrated = OLD_STATE_VERSION.equals(version);
+            if (!STATE_VERSION.equals(version) && !migrated) {
+                return null;
+            }
+            String savedUrl = "";
+            long savedTotal = -1L;
+            String savedTag = "";
+            String savedRanged = "";
+            List<Segment> saved = new ArrayList<Segment>();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("url=")) {
+                    savedUrl = line.substring(4);
+                } else if (line.startsWith("total=")) {
+                    savedTotal = parseLong(line.substring(6), -1L);
+                } else if (line.startsWith("tag=")) {
+                    savedTag = line.substring(4);
+                } else if (line.startsWith("ranged=")) {
+                    savedRanged = line.substring(7);
+                } else if (line.startsWith("seg=")) {
+                    String[] parts = line.substring(4).trim().split(" ");
+                    if (parts.length == 3) {
+                        saved.add(new Segment(parseLong(parts[0], 0L),
+                                parseLong(parts[1], -1L),
+                                parseLong(parts[2], 0L)));
+                    }
+                }
+            }
+            reader.close();
+            reader = null;
+            if (!savedUrl.equals(url) || saved.isEmpty()) {
+                return null;
+            }
+            if (savedTotal > 0L && probe.total > 0L && savedTotal != probe.total) {
+                return null;
+            }
+            if (probe.total > 0L && !"-".equals(probe.tag) && !probe.tag.equals(savedTag)) {
+                return null;
+            }
+            if (migrated && !canMigrate(saved, probe)) {
+                return null;
+            }
+            if (!migrated && !savedRanged.equals(ranged ? "1" : "0")) {
+                // Saved from a server that honoured Range, resuming against one
+                // that does not (or the other way round): the offsets mean
+                // different things, so the partial cannot be reused.
+                return null;
+            }
+            long onDisk = partFile.isFile() ? partFile.length() : 0L;
+            for (Segment segment : saved) {
+                long length = segment.length();
+                if (length > 0L && segment.done > length) {
+                    return null;
+                }
+                if (segment.done < 0L) {
+                    segment.done = 0L;
+                }
+                // The state lives with the job, not with the file, so the file
+                // can be gone or short: a resume over missing bytes would leave
+                // zeros in the middle of the result.
+                long needed = (length > 0L) ? segment.start + segment.done : segment.done;
+                if (onDisk < needed) {
+                    return null;
+                }
+            }
+            return saved;
+        } catch (Exception broken) {
+            return null;
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (IOException ignored) {
+                    // state will be rewritten
+                }
+            }
+        }
+    }
+
+    /**
+     * A state written before the format recorded `ranged` is usable only when
+     * this run is ranged and the saved plan covers the whole file without a gap;
+     * anything else is unknown, not a match.
+     */
+    private static boolean canMigrate(List<Segment> saved, Probe probe) {
+        if (!probe.ranged || probe.total <= 0L || saved.isEmpty()) {
+            return false;
+        }
+        long cursor = 0L;
+        for (Segment segment : saved) {
+            if (segment.start != cursor || segment.end < segment.start) {
+                return false;
+            }
+            cursor = segment.end + 1L;
+        }
+        return cursor == probe.total;
+    }
+
+    private static long parseLong(String text, long fallback) {
+        try {
+            return Long.parseLong(text.trim());
+        } catch (Exception invalid) {
+            return fallback;
+        }
+    }
+
+    private static String describe(Exception failure) {
+        String message = failure.getMessage();
+        String name = failure.getClass().getSimpleName();
+        return message == null || message.isEmpty() ? name : name + ": " + message;
+    }
+}

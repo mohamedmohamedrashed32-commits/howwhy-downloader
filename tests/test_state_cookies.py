@@ -13,7 +13,10 @@ class StateTest(TempHomeTest):
         snap = state.snapshot()
         self.assertEqual([r["id"] for r in snap["video"]], ["137", "18"])
         self.assertEqual([r["id"] for r in snap["audio"]], ["140"])
-        self.assertEqual(set(snap["video"][0]), {"id", "label", "meta", "state", "percent"})
+        self.assertEqual(set(snap["video"][0]),
+                         {"id", "label", "meta", "state", "percent", "recommended"})
+        self.assertTrue(snap["video"][0]["recommended"])
+        self.assertFalse(snap["video"][1]["recommended"])
 
     def test_only_one_job(self):
         state = State()
@@ -31,16 +34,18 @@ class StateTest(TempHomeTest):
     def test_wait_returns_for_a_stale_larger_version(self):
         self.assertEqual(State().wait(since=999, timeout=5)["version"], 0)
 
-    def test_restore_marks_a_cut_download(self):
+    def test_restore_comes_back_with_a_clean_scan_screen(self):
+        """A saved scan belongs to a page that is gone; the title must not linger."""
         state = State()
-        state.update(url="https://e.com/v", rows=build_rows(YT_FORMATS, True), busy=True)
-        state.set_row("18", state="done", percent=100)
+        state.update(url="https://e.com/v", title="عنوان قديم",
+                     rows=build_rows(YT_FORMATS, True), busy=True)
         state.set_row("137", state="active", percent=40)
         state.save()
         again = State()
         self.assertTrue(again.restore())
-        self.assertEqual(again.find_row("18")["state"], "done")
-        self.assertEqual(again.find_row("137")["state"], "failed")
+        self.assertEqual(again.rows, [])
+        self.assertEqual(again.url, "")
+        self.assertEqual(again.title, "")
         self.assertFalse(again.busy)
         self.assertIn("اتقطع", again.status)
 

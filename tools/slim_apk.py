@@ -10,6 +10,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import apk_report
+
 # The webview build ships no SDL and no Kivy libraries at all, so nothing is
 # dropped here any more. The rewrite still matters: it strips the stale
 # META-INF signature files so the APK can be aligned and re-signed in one pass.
@@ -49,6 +51,7 @@ def main(argv):
     arch = "arm64-v8a"
     if "--arch" in argv:
         arch = argv[argv.index("--arch") + 1]
+    apk_report.report(source)
     removed = rewrite(source, target, arch)
     size = target.stat().st_size
     print("removed:", ", ".join(removed) or "nothing")

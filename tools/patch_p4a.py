@@ -71,6 +71,10 @@ def validate_java(text, path="generated PythonActivity.java"):
 def main(argv):
     if len(argv) < 2:
         raise SystemExit(__doc__.strip())
+    # The first frame is the app's own UI: regenerate the shell from ui/ so it
+    # can never drift from what ships.
+    import subprocess
+    subprocess.run([sys.executable, "tools/make_boot.py"], check=True)
     root = pathlib.Path(argv[1])
     loader = root / "pythonforandroid/bootstraps/webview/build/templates/WebViewLoader.tmpl.java"
     activity = root / "pythonforandroid/bootstraps/webview/build/src/main/java/org/kivy/android/PythonActivity.java"
@@ -87,6 +91,13 @@ def main(argv):
                 mWebView.setBackgroundColor(0xFF09090B);
             }
             setContentView(mLayout);
+
+            // First frame is the app's own shell, drawn from the APK before
+            // Python is ready; Python replaces it as soon as the service answers.
+            if (mWebView != null) {
+                mWebView.getSettings().setAllowFileAccess(true);
+                mWebView.loadUrl("file:///android_asset/nazel_boot.html");
+            }
 
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -214,20 +225,36 @@ def main(argv):
         raise SystemExit("manifest does not point at the network security config")
     print("patched manifest: loopback-only cleartext through the security config")
 
-    # Share target and notification-action receiver are additive manifest entries.
-    if "android.intent.action.SEND" not in text:
-        activity_match = re.search(r"<activity\b[^>]*>.*?</activity>", text, re.DOTALL)
-        if not activity_match:
-            raise SystemExit("patch anchor missing: main activity for ACTION_SEND")
-        block = activity_match.group(0)
-        share_filter = "\n            <intent-filter>\n                <action android:name=\"android.intent.action.SEND\" />\n                <category android:name=\"android.intent.category.DEFAULT\" />\n                <data android:mimeType=\"text/plain\" />\n            </intent-filter>\n        "
-        block = block.replace("</activity>", share_filter + "</activity>")
-        text = text[:activity_match.start()] + block + text[activity_match.end():]
+    # The share target is its own translucent activity: a link shared from any
+    # app opens a bottom sheet over that app, never the main activity.
+    if "com.nazel.downloader.ShareActivity" not in text:
+        share_activity = (
+            "\n        <activity android:name=\"com.nazel.downloader.ShareActivity\""
+            " android:theme=\"@style/NazelShareTheme\" android:exported=\"true\""
+            " android:launchMode=\"singleTop\" android:excludeFromRecents=\"true\""
+            " android:noHistory=\"true\" android:taskAffinity=\"\">"
+            "\n            <intent-filter>"
+            "\n                <action android:name=\"android.intent.action.SEND\" />"
+            "\n                <category android:name=\"android.intent.category.DEFAULT\" />"
+            "\n                <data android:mimeType=\"text/plain\" />"
+            "\n            </intent-filter>"
+            "\n        </activity>\n        ")
+        if "</application>" not in text:
+            raise SystemExit("patch anchor missing: application tag for ShareActivity")
+        text = text.replace("</application>", share_activity + "</application>", 1)
     if "com.nazel.downloader.CancelDownloadReceiver" not in text:
         receiver = "\n        <receiver android:name=\"com.nazel.downloader.CancelDownloadReceiver\" android:exported=\"false\">\n            <intent-filter><action android:name=\"com.nazel.downloader.CANCEL_DOWNLOADS\" /></intent-filter>\n        </receiver>\n        "
         if "</application>" not in text:
             raise SystemExit("patch anchor missing: application closing tag")
         text = text.replace("</application>", receiver + "</application>", 1)
+        # The platform player is a second activity: fullscreen, no title bar,
+        # not exported, and it survives rotation without being recreated.
+        player = ("\n        <activity android:name=\"com.nazel.downloader.PlayerActivity\""
+                  " android:exported=\"false\""
+                  " android:configChanges=\"orientation|screenSize|keyboardHidden\""
+                  " android:theme=\"@android:style/Theme.Black.NoTitleBar.Fullscreen\" />\n        ")
+        if "PlayerActivity" not in text:
+            text = text.replace("</application>", player + "</application>", 1)
     # Give the activity a dark window theme before Android creates the WebView.
     activity_tag = re.search(r"<activity\b(?:\{\{.*?\}\}|\{\%.*?\%\}|[^>{])*?>", text, re.DOTALL)
     if not activity_tag:
@@ -241,25 +268,71 @@ def main(argv):
     text = text[:activity_tag.start()] + themed + text[activity_tag.end():]
     resource_dir = root / "pythonforandroid/bootstraps/webview/build/src/main/res/values"
     resource_dir.mkdir(parents=True, exist_ok=True)
-    (resource_dir / "nazel_theme.xml").write_text(        '<?xml version="1.0" encoding="utf-8"?>\n'
+    (resource_dir / "nazel_theme.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
         '<resources><style name="NazelTheme" parent="@android:style/Theme.Material.Light.NoActionBar">'
         '<item name="android:windowBackground">#09090B</item>'
         '<item name="android:statusBarColor">#09090B</item>'
         '<item name="android:navigationBarColor">#09090B</item>'
         '<item name="android:windowLightStatusBar">false</item>'
+        '</style>'
+        '<style name="NazelShareTheme" parent="@android:style/Theme.Material.NoActionBar">'
+        '<item name="android:windowIsTranslucent">true</item>'
+        '<item name="android:windowBackground">@android:color/transparent</item>'
+        '<item name="android:windowIsFloating">true</item>'
+        '<item name="android:backgroundDimEnabled">true</item>'
+        '<item name="android:windowNoTitle">true</item>'
+        '<item name="android:windowCloseOnTouchOutside">true</item>'
+        '<item name="android:colorBackgroundCacheHint">@null</item>'
+        '<item name="android:windowContentOverlay">@null</item>'
+        '<item name="android:statusBarColor">@android:color/transparent</item>'
+        '<item name="android:navigationBarColor">@android:color/transparent</item>'
+        '<item name="android:windowLightStatusBar">false</item>'
         '</style></resources>')
     manifest.write_text(text)
-    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver", "@style/NazelTheme"):
+    for marker in ("android.intent.action.SEND", "CancelDownloadReceiver", "@style/NazelTheme",
+                   "com.nazel.downloader.ShareActivity", "@style/NazelShareTheme"):
         if marker not in text:
             raise SystemExit("manifest patch missing marker: " + marker)
-    print("patched manifest: share target and notification cancel receiver")
+    print("patched manifest: share target, cancel receiver and the player activity")
 
     text = activity.read_text()
-    for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'"):
+    for marker in ("OnBackInvokedCallback", "handleNazelBack()", "history.back()", "moveTaskToBack(true)", "clearHistory()", "pending-share.txt", "fetch('/api/state'", "android_asset/nazel_boot.html"):
         if marker not in text:
             raise SystemExit("patch marker missing after patching: " + marker)
     validate_java(text, str(activity))
     print("all patches verified in the source")
+    bundle_js_runtime()
+
+
+def bundle_js_runtime():
+    """Compile the optional JS runtime and keep the spec line honest.
+
+    The binary is optional: when it is missing, the spec must not ask buildozer
+    for it, or the build breaks over an empty glob.
+    """
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).with_name("build_quickjs.py")
+    try:
+        subprocess.run([sys.executable, str(script)], check=False, timeout=900)
+    except Exception as error:
+        print("quickjs: skipped (%r)" % (error,))
+    spec = Path("buildozer.spec")
+    if not spec.is_file():
+        return
+    text = spec.read_text(encoding="utf-8")
+    line = "android.add_libs_arm64_v8a = libs/arm64-v8a/*.so\n"
+    present = "android.add_libs_arm64_v8a" in text
+    built = Path("libs/arm64-v8a/libqjs.so").is_file()
+    if built and not present:
+        spec.write_text(text.replace("[app]\n", "[app]\n" + line, 1), encoding="utf-8")
+        print("patched spec: bundling the JS runtime")
+    elif not built and present:
+        spec.write_text("".join(l for l in text.splitlines(True) if "add_libs_arm64_v8a" not in l), encoding="utf-8")
+        print("patched spec: no JS runtime to bundle")
 
 
 if __name__ == "__main__":

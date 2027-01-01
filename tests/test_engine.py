@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import FakeYtDlp, TempHomeTest, YT_FORMATS
-from nazel import config, engine, muxer, storage, settings
+from nazel import config, engine, jobs, muxer, storage, settings
 from nazel.state import State
 
 URL = "https://example.com/v"
@@ -62,17 +62,37 @@ class EngineTest(TempHomeTest):
         self.assertEqual(state.title, "First")
         self.assertTrue(state.rows)
 
-    def test_scan_failure(self):
+    def test_scan_failure_carries_the_real_cause(self):
         state = self.scanned(error="ERROR: boom")
-        self.assertEqual(state.status, "فشل الفحص: حصل خطأ أثناء العملية. راجع الرابط وحاول تاني.")
+        self.assertIn("boom", state.status, "a screenshot of the row must show why")
+        self.assertTrue(state.status.startswith("فشل الفحص: "))
         self.assertFalse(state.busy)
+
+    def test_the_error_text_keeps_the_cause_and_falls_back_to_arabic(self):
+        self.assertIn("HTTP Error 403: Forbidden", engine._short(OSError("HTTP Error 403: Forbidden")))
+        self.assertIn("timed out", engine._short(OSError("timed out")))
+        self.assertIn("مشكلة في الاتصال", engine._short(OSError("timed out")))
+        self.assertEqual(engine._short(OSError("")),
+                         "حصل خطأ أثناء العملية. راجع الرابط وحاول تاني.")
+        long_error = OSError("x" * 500)
+        self.assertLessEqual(len(engine._short(long_error)), 200)
+
+    def test_a_job_saved_by_an_older_build_gets_its_title_cleaned(self):
+        state = self.scanned()
+        job = self.engine._enqueue(
+            {"id": "137", "kind": "video", "audio_id": "140"},
+            "https://example.com/v",
+            "ناس فشلت تشحن ٤ موبيل لمدة سنت | 41K views · 494 reactions")
+        reloaded = jobs.JobStore()
+        self.assertEqual(reloaded.get(job["id"])["title"],
+                         "ناس فشلت تشحن ٤ موبيل لمدة سنت")
 
     def test_download_one_file(self):
         state = self.scanned()
         self.assertTrue(self.engine.download("140"))
         self.wait_idle(self.engine)
         self.assertEqual(state.find_row("140")["state"], "done")
-        self.assertEqual(self.outputs(), ["Test [tst] (صوت).m4a"])
+        self.assertEqual(self.outputs(), ["Test.m4a"])
         self.assertEqual(self.ytdlp.picked, ["140"])
         self.assertEqual(list((self.home / "app" / "staging").iterdir()), [])
 
@@ -85,16 +105,91 @@ class EngineTest(TempHomeTest):
             self.engine.download("137")
             self.wait_idle(self.engine)
         self.assertEqual(self.ytdlp.picked, ["137", "140"])
-        self.assertEqual(self.outputs(), ["Test [tst].mp4"])
+        self.assertEqual(self.outputs(), ["Test.mp4"])
 
-    def test_download_failure_frees_the_app(self):
+    def test_job_records_speed_and_never_says_merge(self):
+        state = self.scanned()
+        with mock.patch.object(muxer, "merge",
+                               side_effect=lambda v, a, out, **kwargs: Path(out).write_bytes(
+                                   b"\x00\x00\x00\x18ftypisom" + b"x" * 2048)):
+            self.engine.download("137")
+            self.wait_idle(self.engine)
+        job = self.engine.job_store.list()[-1]
+        self.assertEqual(job["state"], "done")
+        self.assertIn("speed", job)
+        self.assertNotIn("دمج", state.status)
+
+    def test_a_network_drop_pauses_the_job_and_keeps_its_partial(self):
         state = self.scanned()
         self.ytdlp.error = "network down"
         self.engine.download("18")
         self.wait_idle(self.engine)
-        self.assertEqual(state.find_row("18")["state"], "failed")
+        job = self.engine.list_jobs()[-1]
+        self.assertEqual(job["state"], "paused", "a dropped connection is resumable, not a failure")
+        self.assertIn("مشكلة في الاتصال بالإنترنت", job["error"])
+        self.assertEqual(state.find_row("18")["state"], "paused")
         self.assertFalse(state.busy)
-        self.assertIn("مشكلة في الاتصال بالإنترنت", state.status)
+        self.assertIn("اتقطع الاتصال", state.status)
+        self.assertTrue(Path(job["folder"]).is_dir(), "the partial folder must survive")
+
+    def test_a_permanent_error_still_fails(self):
+        state = self.scanned()
+        self.ytdlp.error = "HTTP Error 404: Not Found"
+        self.engine.download("18")
+        self.wait_idle(self.engine)
+        job = self.engine.list_jobs()[-1]
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(state.find_row("18")["state"], "failed")
+        self.assertIn("فشل التحميل", state.status)
+
+    def test_row_updates_are_tied_to_the_job_identity(self):
+        self.make()
+        self.engine.state.url = URL
+        self.engine.state.rows = [{"id": "18", "label": "v", "meta": "mp4",
+                                   "state": "idle", "percent": 0, "kind": "video",
+                                   "job_id": "another-job"}]
+        job = self.engine.job_store.create(URL, {"id": "18", "kind": "video"},
+                                           self.home / "app" / "jobs" / "x")
+        self.assertFalse(self.engine._set_job_row(job, state="done", percent=100),
+                         "a row owned by another job must not be painted")
+        self.assertEqual(self.engine.state.find_row("18")["state"], "idle")
+        self.engine.state.set_row("18", job_id=job["id"])
+        self.assertTrue(self.engine._set_job_row(job, state="done", percent=100))
+        self.assertEqual(self.engine.state.find_row("18")["state"], "done")
+        self.engine.state.url = "https://example.com/other"
+        self.assertFalse(self.engine._set_job_row(job, state="failed"),
+                         "a job from another link must not paint this page")
+
+    def test_interrupted_jobs_resume_but_user_paused_ones_do_not(self):
+        self.ytdlp = FakeYtDlp().install(self)
+        with mock.patch.object(muxer, "available", return_value=True):
+            first = engine.Engine(State())
+            interrupted = first.job_store.create(
+                URL, {"id": "18", "kind": "video"}, self.home / "app" / "jobs" / "a")
+            first.job_store.update(interrupted["id"], state="running")
+            user_paused = first.job_store.create(
+                URL, {"id": "140", "kind": "audio"}, self.home / "app" / "jobs" / "b")
+            first.job_store.update(user_paused["id"], state="paused", error="متوقف مؤقتًا")
+            # A new app process builds a new engine; the job that died mid-flight
+            # carries the interruption marker and comes back by itself.
+            second = engine.Engine(State())
+        self.assertEqual(second.job_store.get(user_paused["id"])["state"], "paused")
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if second.job_store.get(interrupted["id"])["state"] in ("done", "failed"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(second.job_store.get(interrupted["id"])["state"], "done")
+        self.assertEqual(second.job_store.get(user_paused["id"])["state"], "paused",
+                         "a pause the user asked for must never resume on its own")
+
+    def test_a_job_that_died_mid_flight_is_marked_interrupted(self):
+        store = jobs.JobStore()
+        job = store.create(URL, {"id": "18", "kind": "video"}, self.home / "app" / "jobs" / "c")
+        store.update(job["id"], state="running")
+        reloaded = jobs.JobStore()
+        self.assertEqual(reloaded.get(job["id"])["state"], "paused")
+        self.assertEqual(reloaded.get(job["id"])["error"], jobs.INTERRUPTED_ERROR)
 
     def test_unknown_row(self):
         self.assertFalse(self.make().download("0"))
@@ -176,7 +271,7 @@ class EngineTest(TempHomeTest):
         self.engine.state.title = "Control test"
         self.engine.state.rows = [{"id": "140", "label": "audio", "meta": "m4a",
                                    "state": "idle", "percent": 0, "kind": "audio"}]
-        with mock.patch.object(self.engine, "_dispatch_locked"):
+        with mock.patch.object(self.engine.runner, "dispatch_locked"):
             self.assertTrue(self.engine.download("140"))
             job = self.engine.list_jobs()[0]
             self.assertEqual(job["state"], "queued")
@@ -274,22 +369,104 @@ class EngineTest(TempHomeTest):
         self.assertEqual(engine.extract_url("java.lang.IllegalArgumentException: Unknown URL <android.net.Uri>"), "")
         self.assertEqual(engine.extract_url("شوف https://example.com/watch حلو"), "https://example.com/watch")
 
-    def test_mp4_placeholder_and_transport_stream_are_rejected(self):
+    def test_a_stream_is_kept_under_its_real_container(self):
+        """TikTok and Facebook serve HLS: the file is saved, never refused."""
         self.make()
-        path = self.home / "fake.mp4"
+        path = self.home / "clip.mp4"
         path.write_bytes(b"x" * 20)
         with self.assertRaises(OSError):
-            self.engine._validate_media(path)
-        path.write_bytes(b"\x47" + b"x" * 2048)
+            self.engine._ensure_media(path)
+        transport = bytearray(b"x" * 4096)
+        transport[0] = 0x47
+        transport[188] = 0x47
+        path.write_bytes(bytes(transport))
+        saved = self.engine._ensure_media(path)
+        self.assertEqual(saved.suffix, ".ts")
+        self.assertTrue(saved.is_file())
+        self.assertFalse(path.exists())
+        webm = self.home / "clip2.webm"
+        webm.write_bytes(b"\x1aE\xdf\xa3" + b"x" * 4096)
+        self.assertEqual(self.engine._ensure_media(webm).suffix, ".webm")
+        mp4 = self.home / "clip3.mp4"
+        mp4.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 4096)
+        self.assertEqual(self.engine._ensure_media(mp4).name, "clip3.mp4")
+        junk = self.home / "clip4.mp4"
+        junk.write_bytes(b"<html>not media</html>" * 100)
         with self.assertRaises(OSError):
-            self.engine._validate_media(path)
+            self.engine._ensure_media(junk)
+
+    def test_a_stream_without_a_total_still_updates_the_notification(self):
+        """HLS reports no total bytes, so the percent never moves; time must."""
+        state = self.scanned()
+        with mock.patch.object(config, "IS_ANDROID", True), \
+             mock.patch.object(engine.Engine, "sync_notifications") as synced:
+            self.assertTrue(self.engine.download("140"))
+            self.wait_idle(self.engine)
+            hook = self.ytdlp.options[-1]["progress_hooks"][0]
+            hook({"status": "downloading", "downloaded_bytes": 4096,
+                  "fragment_index": 3, "fragment_count": 10})
+        self.assertTrue(synced.called)
+
+    def test_a_cut_transfer_is_retried_once_and_resumes(self):
+        state = self.scanned()
+        saved = self.home / "retry.mp4"
+        saved.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"x" * 4096)
+        calls = []
+
+        def fake_fetch(url, format_id, folder, suffix, job_id, low, high, control=None):
+            calls.append(format_id)
+            if len(calls) == 1:
+                raise OSError("HTTP Error 403: Forbidden")
+            return saved
+
+        with mock.patch.object(self.engine, "fetch", side_effect=fake_fetch):
+            result = self.engine._fetch("https://e.com/v", "137", self.home, "فيديو",
+                                        None, 0, 90, {})
+        self.assertEqual(calls, ["137", "137"], "a 403 is retried once")
+        self.assertEqual(result, saved)
+
+    def test_a_refusal_that_will_not_heal_is_not_retried(self):
+        self.make()
+        calls = []
+
+        def fake_fetch(*args, **kwargs):
+            calls.append(1)
+            raise OSError("Unsupported URL: https://e.com/v")
+
+        with mock.patch.object(self.engine, "fetch", side_effect=fake_fetch):
+            with self.assertRaises(OSError):
+                self.engine._fetch("https://e.com/v", "137", self.home, "فيديو", None, 0, 90, {})
+        self.assertEqual(len(calls), 1)
+
+    def test_the_download_name_does_not_depend_on_the_page_title(self):
+        """A title that changes between attempts must not restart a resume."""
+        state = self.scanned()
+        self.assertTrue(self.engine.download("140"))
+        self.wait_idle(self.engine)
+        template = self.ytdlp.options[-1]["outtmpl"]
+        self.assertNotIn("%(title)", template)
+        self.assertIn("140", template)
 
     def test_options(self):
         opts = self.make().options(URL)
         self.assertNotIn("cookiefile", opts)
         self.assertEqual(opts["playlist_items"], "1")
-        self.assertEqual(opts["socket_timeout"], 2)
-        self.assertEqual(opts["retries"], 0)
+        # A phone link stalls; a two-second timeout with no retries aborted
+        # ordinary downloads.
+        self.assertGreaterEqual(opts["socket_timeout"], 15)
+        self.assertGreaterEqual(opts["retries"], 2)
+        self.assertGreaterEqual(opts["fragment_retries"], 5)
+
+
+class WordingTest(unittest.TestCase):
+    def test_the_merging_word_never_appears_in_shipped_source(self):
+        root = Path(engine.__file__).resolve().parent
+        ui = root.parent / "ui"
+        sources = list(root.glob("*.py")) + [p for p in ui.glob("*") if p.suffix in (".js", ".html", ".css")]
+        self.assertTrue(sources)
+        for path in sources:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("\u062f\u0645\u062c", text, "%s shows the merging word" % path.name)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")

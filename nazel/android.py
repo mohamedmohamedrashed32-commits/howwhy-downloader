@@ -1,11 +1,17 @@
 """Every call into Java lives here (the muxer aside).
 
-pyjnius can only find the app's own classes (org.kivy.*, our service) from the
-main Python thread. init() is called there once and keeps what worker threads
-need later; framework classes (android.*) can be loaded from any thread.
+Class lookup is the rule that shapes this file. pyjnius asks JNI for a class by
+name, and JNI answers from the class loader of the thread doing the asking: a
+thread Python started is attached with the system loader, which cannot see the
+app's own classes (classes.dex), so `com.nazel.downloader.*` and `org.kivy.*`
+fail there with ClassNotFoundException. init() runs on the main thread and keeps
+the app's own loader; app_instance() resolves app classes through it from any
+thread. Anything that also has to run on the main thread for Android's sake
+(startActivity, the share sheet) goes through run_on_main().
 """
 import mimetypes
 import os
+import queue as _queue
 import shutil
 import threading
 from urllib.parse import quote
@@ -18,11 +24,16 @@ NOTIFICATION_ID = 1  # p4a gives the first declared service this id
 WAKE_LOCK_MS = 60 * 60 * 1000
 MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
         ".webm": "video/webm", ".mkv": "video/x-matroska", ".opus": "audio/ogg",
-        ".ogg": "audio/ogg", ".aac": "audio/aac", ".mov": "video/quicktime"}
+        ".ogg": "audio/ogg", ".aac": "audio/aac", ".mov": "video/quicktime",
+        ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".flac": "audio/flac",
+        ".wav": "audio/wav", ".3gp": "video/3gpp"}
 
 _activity_class = None
 _context = None
 _service = None
+_loader = None
+_main_thread = None
+_main_calls = _queue.Queue()
 _wake_lock = None
 _wake_lock_refs = 0
 _wake_lock_guard = threading.RLock()
@@ -36,12 +47,67 @@ def _autoclass(name):
 
 def init():
     """Call once, on the main Python thread, in the activity and the service."""
-    global _activity_class, _context, _service
+    global _activity_class, _context, _service, _loader, _main_thread
+    _main_thread = threading.get_ident()
     _activity_class = _autoclass("org.kivy.android.PythonActivity")
     _service = _autoclass("org.kivy.android.PythonService").mService
     _context = _service or _activity_class.mActivity
     if _context is None:
         raise RuntimeError("no Android context in this process")
+    # The only place the app's own loader can be had: this thread was started by
+    # the app, so its lookup already sees classes.dex.
+    _loader = _context.getClassLoader()
+
+
+def app_instance(name):
+    """A new instance of an app-owned Java class, from any thread.
+
+    `autoclass` would fail here on a worker thread (see the module docstring).
+    Asking the app's loader for the class works everywhere, and the instance it
+    returns reflects like any other, so its methods are called normally.
+    """
+    if _loader is None:
+        raise RuntimeError("android.init() has not run")
+    Class = _autoclass("java.lang.Class")
+    return Class.forName(str(name), True, _loader).newInstance()
+
+
+def run_on_main(call, timeout=15.0):
+    """Run a Java call on the main thread and return what it returns.
+
+    The page's buttons arrive on an HTTP thread. The share sheet and
+    startActivity belong on the main thread, and a class lookup there is the one
+    that cannot go wrong, so every user-facing Java action comes through here.
+    """
+    if _main_thread == threading.get_ident() or _main_thread is None:
+        return call()
+    done = threading.Event()
+    box = {}
+
+    def invoke():
+        try:
+            box["value"] = call()
+        except BaseException as error:  # handed back to the calling thread
+            box["error"] = error
+        finally:
+            done.set()
+
+    _main_calls.put(invoke)
+    if not done.wait(timeout):
+        raise OSError("main thread did not answer in %.0fs" % timeout)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def pump_main():
+    """Run the calls waiting for the main thread. Called by the main loop."""
+    while True:
+        try:
+            call = _main_calls.get_nowait()
+        except _queue.Empty:
+            return
+        call()
 
 
 def detach_thread():
@@ -167,7 +233,8 @@ def post_notification(text):
         builder.setOngoing(True)
         builder.setOnlyAlertOnce(True)
         _add_cancel_action(builder)
-        builder.setProgress(100, 0, False)
+        # max 0 hides the bar; max 100 at 0 drew a frozen 0% bar on the idle row.
+        builder.setProgress(0, 0, False)
         _add_launch_intent(builder)
         _service.startForeground(NOTIFICATION_ID, builder.build())
     except Exception as error:
@@ -183,10 +250,10 @@ def update_notification(text, percent=None, finished=False):
         Manager = _autoclass("android.app.NotificationManager")
         Builder = _autoclass("android.app.Notification$Builder")
         manager = _service.getSystemService(Context.NOTIFICATION_SERVICE)
-        builder = Builder(_service, CHANNEL_ID)
+        builder = Builder(_service or _context, CHANNEL_ID)
         builder.setContentTitle("نازل")
         builder.setContentText(str(text))
-        builder.setSmallIcon(_service.getApplicationInfo().icon)
+        builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
         builder.setOnlyAlertOnce(True)
         if not finished:
             _add_cancel_action(builder)
@@ -200,6 +267,163 @@ def update_notification(text, percent=None, finished=False):
         manager.notify(NOTIFICATION_ID, builder.build())
     except Exception as error:
         log("notification update failed: %r" % (error,))
+
+
+# ----- one notification per download
+JOB_NOTIFICATION_BASE = 1000
+JOB_ACTION = "com.nazel.downloader.JOB_ACTION"
+_posted_ids = set()
+_foreground_id = [NOTIFICATION_ID]
+
+
+def _job_notification_id(job_id):
+    try:
+        return JOB_NOTIFICATION_BASE + (int(str(job_id)[:6], 16) % 100000)
+    except (TypeError, ValueError):
+        return JOB_NOTIFICATION_BASE
+
+
+def _size_text(value):
+    try:
+        size = float(value or 0)
+    except (TypeError, ValueError):
+        return ""
+    if size <= 0:
+        return ""
+    for unit in ("بايت", "ك.بايت", "م.بايت"):
+        if size < 1024:
+            return "%.1f %s" % (size, unit)
+        size /= 1024
+    return "%.1f ج.بايت" % size
+
+
+def _job_action_pending(job_id, command, offset):
+    Intent = _autoclass("android.content.Intent")
+    PendingIntent = _autoclass("android.app.PendingIntent")
+    intent = Intent(JOB_ACTION)
+    host = _service or _context
+    intent.setClassName(host, host.getPackageName() + ".CancelDownloadReceiver")
+    intent.putExtra("job_id", str(job_id))
+    intent.putExtra("command", str(command))
+    return PendingIntent.getBroadcast(
+        host, _job_notification_id(job_id) + offset, intent,
+        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+
+
+def _job_notification(job):
+    """One determinate notification for a queued, running or paused job."""
+    Builder = _autoclass("android.app.Notification$Builder")
+    builder = Builder(_service or _context, CHANNEL_ID)
+    state = str(job.get("state") or "queued")
+    percent = max(0, min(100, int(job.get("percent") or 0)))
+    if state == "queued":
+        headline = "في قائمة الانتظار"
+    elif state == "paused":
+        headline = "متوقف مؤقتًا %d%%" % percent
+    else:
+        headline = "بيتحمل... %d%%" % percent
+    parts = [headline]
+    speed = _size_text(job.get("speed"))
+    if speed:
+        parts.append(speed + "/ث")
+    size = _size_text(job.get("bytes"))
+    if size:
+        parts.append(size)
+    builder.setContentTitle(str(job.get("title") or "نازل")[:60])
+    builder.setContentText(" · ".join(parts))
+    builder.setSubText("%d%%" % percent)
+    builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
+    builder.setOnlyAlertOnce(True)
+    builder.setOngoing(True)
+    if state == "paused":
+        builder.addAction((_service or _context).getApplicationInfo().icon, "استكمال",
+                          _job_action_pending(job["id"], "resume", 1))
+    else:
+        builder.addAction((_service or _context).getApplicationInfo().icon, "إيقاف",
+                          _job_action_pending(job["id"], "pause", 2))
+    builder.addAction((_service or _context).getApplicationInfo().icon, "إلغاء",
+                      _job_action_pending(job["id"], "cancel", 3))
+    builder.setProgress(100, percent, False)
+    _add_launch_intent(builder)
+    return builder
+
+
+def _finished_notification(job):
+    Builder = _autoclass("android.app.Notification$Builder")
+    builder = Builder(_service or _context, CHANNEL_ID)
+    text = {"done": "تم التحميل", "failed": "فشل التحميل",
+            "cancelled": "تم الإلغاء", "paused": "متوقف مؤقتًا"}.get(
+                str(job.get("state")), "جاهز")
+    builder.setContentTitle(str(job.get("title") or "نازل")[:60])
+    builder.setContentText(text)
+    builder.setSubText("%d%%" % max(0, min(100, int(job.get("percent") or 0))))
+    builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
+    builder.setOnlyAlertOnce(True)
+    builder.setOngoing(False)
+    builder.setAutoCancel(True)
+    builder.setProgress(0, 0, False)
+    _add_launch_intent(builder)
+    return builder
+
+
+def _idle_notification():
+    Builder = _autoclass("android.app.Notification$Builder")
+    builder = Builder(_service or _context, CHANNEL_ID)
+    builder.setContentTitle("نازل")
+    builder.setContentText("جاهز للتحميل")
+    builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
+    builder.setOngoing(True)
+    builder.setOnlyAlertOnce(True)
+    builder.setProgress(0, 0, False)
+    _add_launch_intent(builder)
+    return builder
+
+
+def sync_job_notifications(jobs, finished=None):
+    """One notification per job, with the service kept foreground on one of them."""
+    host = _service or _context
+    if host is None:
+        return
+    try:
+        Context = _autoclass("android.content.Context")
+        Manager = _autoclass("android.app.NotificationManager")
+        Channel = _autoclass("android.app.NotificationChannel")
+        manager = host.getSystemService(Context.NOTIFICATION_SERVICE)
+        manager.createNotificationChannel(
+            Channel(CHANNEL_ID, "نازل", Manager.IMPORTANCE_LOW))
+        current = set()
+        for job in jobs:
+            if not job.get("id"):
+                continue
+            notification_id = _job_notification_id(job["id"])
+            current.add(notification_id)
+            manager.notify(notification_id, _job_notification(job).build())
+        if jobs:
+            first = jobs[0]
+            foreground = _job_notification_id(first["id"])
+            if _service is not None and _foreground_id[0] != foreground:
+                _service.startForeground(foreground, _job_notification(first).build())
+        else:
+            foreground = NOTIFICATION_ID
+            if _service is not None and _foreground_id[0] != foreground:
+                _service.startForeground(foreground, _idle_notification().build())
+        finished_id = None
+        if finished and finished.get("id"):
+            finished_id = _job_notification_id(finished["id"])
+            manager.notify(finished_id, _finished_notification(finished).build())
+        for stale in list(_posted_ids):
+            if stale not in current and stale not in (finished_id, foreground):
+                manager.cancel(stale)
+        _posted_ids.clear()
+        _posted_ids.update(current)
+        if finished_id is not None:
+            _posted_ids.add(finished_id)
+        previous = _foreground_id[0]
+        if previous != foreground and previous not in current and previous != finished_id:
+            manager.cancel(previous)
+        _foreground_id[0] = foreground
+    except Exception as error:
+        log("job notification sync failed: %r" % (error,))
 
 
 # ----- either process, any thread
@@ -253,13 +477,18 @@ def share_content_uri(uri, mime="*/*"):
         raise OSError("Android context is not ready")
     Intent = _autoclass("android.content.Intent")
     Uri = _autoclass("android.net.Uri")
-    intent = Intent(Intent.ACTION_SEND)
+    Intent_ = Intent
+    ClipData = _autoclass("android.content.ClipData")
+    parsed = Uri.parse(str(uri))
+    intent = Intent_(Intent_.ACTION_SEND)
     intent.setType(str(mime or "*/*"))
-    intent.putExtra(Intent.EXTRA_STREAM, Uri.parse(str(uri)))
-    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    chooser = Intent.createChooser(intent, "مشاركة الملف")
-    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    _context.startActivity(chooser)
+    intent.putExtra(Intent_.EXTRA_STREAM, parsed)
+    intent.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
+    intent.setClipData(ClipData.newRawUri("", parsed))
+    chooser = Intent_.createChooser(intent, "مشاركة الملف")
+    chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
+    chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
+    (_service or _context).startActivity(chooser)
 
 
 def get_shared_text():
@@ -281,6 +510,20 @@ def get_shared_text():
 
 
 
+def get_launch_screen():
+    """The screen the share sheet asked the app to open, if any."""
+    if _activity_class is None or _activity_class.mActivity is None:
+        return ""
+    try:
+        intent = _activity_class.mActivity.getIntent()
+        if intent is None:
+            return ""
+        return str(intent.getStringExtra("nazel_screen") or "")
+    except Exception as error:
+        log("could not read the launch screen: %r" % (error,))
+        return ""
+
+
 def is_activity_not_found(error):
     """Recognise Android's missing-handler exception without leaking Java text."""
     text = str(error).lower()
@@ -295,8 +538,9 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
     Downloads = _autoclass("android.provider.MediaStore$Downloads")
     resolver = _context.getContentResolver()
     values = ContentValues()
+    sub = {"audio": "Audio", "log": "Logs"}.get(str(kind), "Video")
     relative_path = "Download/%s/%s/" % (
-        str(folder or config.DOWNLOAD_FOLDER).strip("/"), "Audio" if kind == "audio" else "Video")
+        str(folder or config.DOWNLOAD_FOLDER).strip("/"), sub)
     display_name = source.name
     # MediaStore can contain duplicate display names; choose a free name before
     # inserting so the app never relies on provider-specific collision policy.
@@ -328,7 +572,9 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
     values.put("mime_type", MIME.get(source.suffix.lower())
                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
     values.put("relative_path", relative_path)
-    values.put("is_pending", "1")
+    # Deliberately no is_pending column: it is an INTEGER that PyJNIus cannot box
+    # through ContentValues.put without an overload mismatch, and the row is
+    # usable as soon as the copy below finishes. The copy is verified by size.
     uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
     if uri is None:
         raise OSError("Android could not create a file in Downloads")
@@ -336,12 +582,16 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
         descriptor = resolver.openFileDescriptor(uri, "w")
         if descriptor is None:
             raise OSError("Android could not open the Downloads file")
+        written = 0
         with os.fdopen(descriptor.detachFd(), "wb") as target, source.open("rb") as stream:
-            shutil.copyfileobj(stream, target, 1024 * 1024)
-        values.clear()
-        values.put("is_pending", "0")
-        if resolver.update(uri, values, None, None) != 1:
-            raise OSError("Android could not finish publishing the download")
+            while True:
+                block = stream.read(1024 * 1024)
+                if not block:
+                    break
+                target.write(block)
+                written += len(block)
+        if written != source.stat().st_size:
+            raise OSError("Android did not write the whole file to Downloads")
         display_name = source.name
         try:
             cursor = resolver.query(uri, None, None, None, None)
@@ -376,21 +626,33 @@ def open_content_uri(uri, mime="*/*"):
     _context.startActivity(intent)
 
 
-def content_uri_exists(uri):
+def open_download_stream(uri):
+    """A readable descriptor for a published MediaStore file."""
     if _context is None:
-        return False
+        raise OSError("Android context is not ready")
+    Uri = _autoclass("android.net.Uri")
+    descriptor = _context.getContentResolver().openFileDescriptor(Uri.parse(str(uri)), "r")
+    if descriptor is None:
+        raise OSError("مش قادر أفتح الملف")
+    return int(descriptor.detachFd())
+
+
+def content_uri_exists(uri):
+    """True/False when the provider answered, None when we could not ask."""
+    if _context is None:
+        return None
     try:
         Uri = _autoclass("android.net.Uri")
         cursor = _context.getContentResolver().query(Uri.parse(str(uri)), None, None, None, None)
         if cursor is None:
-            return False
+            return None
         try:
             return bool(cursor.moveToFirst())
         finally:
             cursor.close()
     except Exception as error:
         log("MediaStore existence check failed: %r" % (error,))
-        return False
+        return None
 
 
 def delete_content_uri(uri):
@@ -403,3 +665,81 @@ def delete_content_uri(uri):
     if int(deleted) == 0:
         raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
     return int(deleted)
+
+
+def device_summary():
+    """A few lines about the phone, for a report."""
+    lines = []
+    try:
+        Build = _autoclass("android.os.Build")
+        version = _autoclass("android.os.Build$VERSION")
+        lines.append("device: %s %s" % (Build.MANUFACTURER, Build.MODEL))
+        lines.append("android: %s (sdk %s)" % (version.RELEASE, version.SDK_INT))
+    except Exception as error:
+        lines.append("device: unavailable (%r)" % (error,))
+    import platform
+    import sys
+    lines.append("python: %s" % sys.version.split()[0])
+    lines.append("machine: %s" % platform.machine())
+    return lines
+
+
+def play_media(uri, mime="*/*", title=""):
+    """Play a published file in the app's own player activity.
+
+    Returns True when the platform player was started. It does not fall back on
+    its own: the caller decides whether an external player is the next step, so
+    the choice is visible in one place instead of hidden here.
+    """
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Intent = _autoclass("android.content.Intent")
+    Uri = _autoclass("android.net.Uri")
+    intent = Intent()
+    intent.setClassName(str(_context.getPackageName()),
+                        "com.nazel.downloader.PlayerActivity")
+    intent.setDataAndType(Uri.parse(str(uri)), str(mime or "*/*"))
+    intent.putExtra("title", str(title or ""))
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    _context.startActivity(intent)
+    return True
+
+
+def js_runtime_path():
+    """The bundled QuickJS binary, or "" when this build did not carry one.
+
+    yt-dlp runs its challenge solver in an external process; inside the APK the
+    only executable place is the native library directory, so the binary ships as
+    libqjs.so and is run from there.
+    """
+    if _context is None:
+        return ""
+    try:
+        folder = str(_context.getApplicationInfo().nativeLibraryDir)
+    except Exception as error:
+        log("native library dir unavailable: %r" % (error,))
+        return ""
+    import os
+    path = os.path.join(folder, "libqjs.so")
+    return path if os.path.isfile(path) else ""
+
+
+def report_fully_drawn():
+    """Tell the system the first real frame is up, so TTFD is measurable.
+
+    Called once, after the page has asked for its first state: boot.html is only
+    the shell, so the useful launch number is time-to-fully-drawn, not the
+    Displayed line the system logs when the activity first appears.
+    """
+    if _activity_class is None:
+        return False
+    try:
+        activity = _activity_class.mActivity
+        if activity is None:
+            return False
+        activity.reportFullyDrawn()
+        return True
+    except Exception as error:
+        log("reportFullyDrawn failed: %r" % (error,))
+        return False
