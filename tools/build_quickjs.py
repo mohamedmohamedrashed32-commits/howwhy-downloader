@@ -53,18 +53,42 @@ def main():
         source = next(work.glob("quickjs-*"))
         build = work / "build"
         build.mkdir()
+        version = source.name.split("quickjs-", 1)[-1]
+        defines = ["-O2", "-D_GNU_SOURCE", '-DCONFIG_VERSION="%s"' % version,
+                   "-I" + str(source)]
         # The tarball's root also holds qjsc.c, run-test262.c, unicode_gen.c and
         # friends, each with its own main(): compiling them all cannot link.
-        names = ("qjs.c", "quickjs.c", "quickjs-libc.c", "cutils.c",
-                 "libregexp.c", "libunicode.c", "dtoa.c")
-        sources = [str(source / name) for name in names if (source / name).is_file()]
+        names = ("quickjs.c", "quickjs-libc.c", "cutils.c", "libregexp.c",
+                 "libunicode.c", "dtoa.c")
+        common = [str(source / name) for name in names if (source / name).is_file()]
         missing = [name for name in names if not (source / name).is_file()]
         if missing:
             print("quickjs: missing %s, skipping" % ", ".join(missing))
             return 0
-        command = [str(cc), "-O2", "-D_GNU_SOURCE", "-DCONFIG_BIGNUM", "-lm",
-                   "-o", str(build / "qjs")] + sources
-        print("quickjs: compiling %d sources" % len(sources))
+
+        # qjs links a generated repl.c; qjsc produces it and runs on the host, so
+        # it is built with the host compiler and only its output crosses over.
+        host_cc = os.environ.get("HOST_CC") or "cc"
+        qjsc = build / "qjsc"
+        print("quickjs: building qjsc with the host compiler")
+        made = subprocess.run([host_cc] + defines + ["-o", str(qjsc),
+                             str(source / "qjsc.c")] + common + ["-lm", "-lpthread", "-ldl"],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            print("quickjs: qjsc failed, skipping\n%s" % made.stderr[-1500:])
+            return 0
+        repl = build / "repl.c"
+        generated = subprocess.run([str(qjsc), "-c", "-o", str(repl), "-m",
+                                    str(source / "repl.js")],
+                                   capture_output=True, text=True)
+        if generated.returncode != 0 or not repl.is_file():
+            print("quickjs: repl.c failed, skipping\n%s" % generated.stderr[-800:])
+            return 0
+
+        print("quickjs: compiling qjs for arm64-v8a")
+        command = [str(cc)] + defines + ["-o", str(build / "qjs"),
+                   str(source / "qjs.c")] + common + [str(repl),
+                   "-lm", "-lpthread", "-ldl"]
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0:
             print("quickjs: compile failed, skipping\n%s" % result.stderr[-1500:])
