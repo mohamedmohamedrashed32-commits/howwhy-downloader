@@ -126,5 +126,8 @@ def refresh(engine, url, format_id, job_id=None):
         log("re-extraction did not offer format %s any more" % format_id)
         return False
     if job_id:
-        engine.job_store.update(job_id, stream=dict(stream), phase="downloading")
+        job = engine.job_store.get(job_id) or {}
+        streams = dict(job.get("streams") or {})
+        streams[str(format_id)] = dict(stream)
+        engine.job_store.update(job_id, streams=streams, phase="downloading")
     return True

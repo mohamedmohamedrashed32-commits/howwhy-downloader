@@ -119,6 +119,31 @@ class EngineTest(TempHomeTest):
         self.assertIn("speed", job)
         self.assertNotIn("دمج", state.status)
 
+    def test_a_job_keeps_the_url_of_the_video_it_was_asked_for(self):
+        # The reproduction from the review: a format id repeats across videos, so
+        # a job that read the scan's dictionaries later took another video's URL.
+        self.make()
+        self.engine._plain["137"] = {"url": "https://cdn/a/137.mp4", "via": "native",
+                                     "id": "a", "ext": "mp4", "headers": {}}
+        first = self.engine._streams_for({"id": "137", "kind": "video"})
+        self.engine._plain["137"] = {"url": "https://cdn/b/137.mp4", "via": "native",
+                                     "id": "b", "ext": "mp4", "headers": {}}
+        job = self.engine.job_store.create(
+            "https://site/a", {"id": "137", "kind": "video"}, self.home / "app" / "jobs" / "x",
+            "A", streams=first)
+        self.assertEqual(job["streams"]["137"]["url"], "https://cdn/a/137.mp4",
+                         "the job must keep the URL it was created with")
+
+    def test_a_merge_job_keeps_both_halves(self):
+        self.make()
+        self.engine._plain["137"] = {"url": "https://cdn/v.mp4", "via": "native",
+                                     "id": "v", "ext": "mp4", "headers": {}}
+        self.engine._plain["140"] = {"url": "https://cdn/a.m4a", "via": "native",
+                                     "id": "v", "ext": "m4a", "headers": {}}
+        streams = self.engine._streams_for({"id": "137", "audio_id": "140", "kind": "merge"})
+        self.assertEqual(sorted(streams), ["137", "140"])
+        self.assertEqual(streams["140"]["url"], "https://cdn/a.m4a")
+
     def test_the_queue_runs_the_transfer_with_its_repair_step(self):
         # Regression: the queue was handed Engine.fetch, so the retry and the
         # expired-URL refresh had no caller outside the tests.

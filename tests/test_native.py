@@ -219,7 +219,7 @@ class PlainMapTest(TempHomeTest):
             self.assertTrue(subject.download("18"))
             self.wait_idle(subject)
         job = subject.job_store.list()[-1]
-        self.assertEqual(job["stream"]["url"], "https://cdn.example.com/18.mp4")
+        self.assertEqual(job["streams"]["18"]["url"], "https://cdn.example.com/18.mp4")
 
         # A fresh process: the scan map is empty, only the job record survives.
         subject._plain.clear()

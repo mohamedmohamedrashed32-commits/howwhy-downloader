@@ -46,9 +46,10 @@ class StreamOnCreateTest(unittest.TestCase):
             stream = {"url": "https://cdn/x.mp4", "headers": {"User-Agent": "U"},
                       "id": "vid", "ext": "mp4", "via": "native"}
             job = store.create("https://e.com/v", {"id": "18", "kind": "video"},
-                               __import__("pathlib").Path(folder), "T", stream=stream)
-            self.assertEqual(job["stream"]["url"], "https://cdn/x.mp4")
-            self.assertEqual(store.get(job["id"])["stream"]["via"], "native")
+                               __import__("pathlib").Path(folder), "T",
+                               streams={"18": stream})
+            self.assertEqual(job["streams"]["18"]["url"], "https://cdn/x.mp4")
+            self.assertEqual(store.get(job["id"])["streams"]["18"]["via"], "native")
 
     def test_the_stream_survives_a_restart(self):
         import json
@@ -66,9 +67,9 @@ class StreamOnCreateTest(unittest.TestCase):
                 stream = {"url": "https://cdn/x.mp4", "headers": {"User-Agent": "U"},
                           "id": "vid", "ext": "mp4", "via": "native"}
                 job = store.create("https://e.com/v", {"id": "18", "kind": "video"},
-                                   Path(folder), "T", stream=stream)
+                                   Path(folder), "T", streams={"18": stream})
                 reopened = jobs.JobStore()
-                self.assertEqual(reopened.get(job["id"])["stream"]["url"],
+                self.assertEqual(reopened.get(job["id"])["streams"]["18"]["url"],
                                  "https://cdn/x.mp4",
                                  "the stream was dropped when the store reloaded")
             finally:

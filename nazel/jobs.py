@@ -12,7 +12,7 @@ STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
 INTERRUPTED_ERROR = "اتوقف التطبيق؛ تقدر تكمل التحميل."
 FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder",
           "state", "bytes", "percent", "speed", "error", "published_uri",
-          "created_at", "updated_at", "phase", "stream")
+          "created_at", "updated_at", "phase", "streams")
 
 
 class JobStore:
@@ -34,12 +34,17 @@ class JobStore:
                 # phase, title and stream may be absent in an older record; the
                 # rest identify the job and must be there.
                 required = tuple(k for k in FIELDS
-                                 if k not in ("phase", "title", "stream"))
+                                 if k not in ("phase", "title", "streams"))
                 if not isinstance(item, dict) or not all(k in item for k in required):
                     continue
                 job = {k: item.get(k) for k in FIELDS}
-                if not isinstance(job.get("stream"), dict):
-                    job.pop("stream", None)
+                if not isinstance(job.get("streams"), dict):
+                    job["streams"] = {}
+                # Records from before the streams map kept one stream and knew
+                # which format it belonged to; carry it over as a map of one.
+                legacy = item.get("stream")
+                if isinstance(legacy, dict) and legacy and not job["streams"]:
+                    job["streams"] = {str(job.get("format_id") or ""): legacy}
                 job["phase"] = job.get("phase") or "queued"
                 job["speed"] = int(job.get("speed") or 0)
                 # Titles saved by older builds still carry the page counters.
@@ -57,7 +62,7 @@ class JobStore:
         files.write_private(STORE_FILE,
                             json.dumps(list(self._jobs.values()), ensure_ascii=False))
 
-    def create(self, url, row, folder, title="", stream=None):
+    def create(self, url, row, folder, title="", streams=None):
         now = int(time.time())
         job = {
             "id": uuid.uuid4().hex, "url": str(url), "title": str(title or "نازل"),
@@ -68,10 +73,12 @@ class JobStore:
             "error": "", "published_uri": "", "created_at": now,
             "updated_at": now, "phase": "queued",
         }
-        if stream:
-            # The URL and headers the scan found, kept with the job so a restart
-            # can still transfer it instead of falling back to another path.
-            job["stream"] = dict(stream)
+        if streams:
+            # The URL and headers the scan found, per format id, kept with the job.
+            # A format id alone is not an identity: "137" is 1080p on every video,
+            # so a job that read the scan's dictionaries later could take another
+            # video's URL. The job carries its own.
+            job["streams"] = {str(k): dict(v) for k, v in streams.items() if v}
         with self._lock:
             self._jobs[job["id"]] = job
             self._write_locked()

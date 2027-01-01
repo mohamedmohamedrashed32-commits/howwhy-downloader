@@ -236,12 +236,29 @@ class Engine:
                     previous["format_id"] == str(format_id) and previous["state"] == "failed"):
                 shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
 
+    def _streams_for(self, row):
+        """The streams this row needs, captured now, keyed by format id.
+
+        Read at enqueue time on purpose: the scan's dictionaries hold whatever the
+        last scan found, and a format id repeats across videos, so a job that
+        looked them up later could take another video's URL. Both halves of a
+        merge are captured, because the audio request needs its own.
+        """
+        streams = {}
+        for key in ("id", "audio_id"):
+            format_id = str(row.get(key) or "")
+            if not format_id:
+                continue
+            stream = self._plain.get(format_id) or self._direct.get(format_id)
+            if stream:
+                streams[format_id] = dict(stream)
+        return streams
+
     def _enqueue(self, row, url, title):
         """Create a durable job for one row and put it on the queue. Caller locks."""
         folder = config.files_dir() / "jobs" / "pending"
-        stream = (self._plain.get(str(row.get("id")))
-                  or self._direct.get(str(row.get("id"))))
-        job = self.job_store.create(url, row, folder, title, stream=stream)
+        job = self.job_store.create(url, row, folder, title,
+                                    streams=self._streams_for(row))
         folder = config.files_dir() / "jobs" / job["id"]
         job = self.job_store.update(job["id"], folder=str(folder))
         self._controls[job["id"]] = {"pause": False, "cancel": False}
@@ -499,10 +516,18 @@ class Engine:
                 last_notification[0] = now
                 self.sync_notifications()
 
-        stream = (self._plain.get(str(format_id)) or self._direct.get(str(format_id)))
-        if stream is None and job_id:
+        stream = None
+        if job_id:
+            # Only the job: its map is the one that belongs to this download.
             record = self.job_store.get(job_id) or {}
-            stream = record.get("stream") or None
+            stream = (record.get("streams") or {}).get(str(format_id))
+            if stream is None:
+                legacy = record.get("stream")
+                if isinstance(legacy, dict) and str(record.get("format_id")) == str(format_id):
+                    stream = legacy
+        if stream is None and not job_id:
+            stream = (self._plain.get(str(format_id))
+                      or self._direct.get(str(format_id)))
         plain = stream if (stream or {}).get("via", "native") == "native" else None
         if plain and native.available():
             from . import native as native_transfer
