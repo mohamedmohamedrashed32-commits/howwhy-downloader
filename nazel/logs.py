@@ -4,22 +4,95 @@ Every line carries a timestamp and the thread it came from, so a report shows
 which part of the app spoke. The file rolls at a fixed size and keeps one
 previous generation, so it survives restarts without growing without bound.
 """
+import re
 import sys
 import threading
 import time
 import traceback
 
+try:  # Android has fcntl; the import guard keeps the module portable for tests.
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
+
 from . import config
 
 LOG_NAME = "nazel.log"
 PREVIOUS_NAME = "nazel.log.1"
+LOCK_NAME = "nazel.log.lock"
 MAX_LOG_BYTES = 512 * 1024
 TAIL_LINES = 1500
+REPORT_KEEP = 3
+JOBS_IN_REPORT = 20
 _LOCK = threading.Lock()
+
+# A signed media URL carries sig, token and the caller's IP in its query string.
+# The log is exportable and shareable, so the query goes and the path stays.
+URL_QUERY = re.compile(r"(https?://[^\s?]+)\?\S+", re.IGNORECASE)
+# A video id names the thing that failed and carries nothing secret, so it
+# is the one query value kept: everything else in a query can be a signature.
+VIDEO_ID = re.compile(r"[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)")
+
+
+def _redact_url(match):
+    video = VIDEO_ID.search(match.group(0))
+    return match.group(1) + ("?v=" + video.group(1) if video else "?…")
+
+
+def redact(text):
+    return URL_QUERY.sub(_redact_url, str(text))
 
 
 def _stamp():
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+
+
+def _rotate(path, incoming_bytes):
+    if not path.is_file() or path.stat().st_size + incoming_bytes <= MAX_LOG_BYTES:
+        return
+    previous = path.with_name(PREVIOUS_NAME)
+    try:
+        if previous.exists():
+            previous.unlink()
+        path.replace(previous)
+    except OSError:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _cross_process_lock(directory):
+    """One writer at a time across the activity and service processes.
+
+    The thread lock only orders threads inside one interpreter; both processes
+    append to the same file, so rotation in one could drop the other's lines.
+    """
+    if fcntl is None:
+        return None
+    try:
+        guard = (directory / LOCK_NAME).open("a")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        guard.close()
+        return None
+    return guard
+
+
+def _release(guard):
+    if guard is None:
+        return
+    try:
+        fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        guard.close()
+    except OSError:
+        pass
 
 
 def _write(line):
@@ -27,31 +100,57 @@ def _write(line):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with _LOCK:
-            if path.is_file() and path.stat().st_size + len(line.encode("utf-8")) > MAX_LOG_BYTES:
-                previous = path.with_name(PREVIOUS_NAME)
-                try:
-                    if previous.exists():
-                        previous.unlink()
-                    path.replace(previous)
-                except OSError:
-                    try:
-                        path.unlink()
-                    except OSError:
-                        pass
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(line)
+            guard = _cross_process_lock(path.parent)
+            try:
+                _rotate(path, len(line.encode("utf-8")))
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(line)
+            finally:
+                _release(guard)
     except OSError:
         pass
 
 
 def log(text):
-    line = "%s [%s] %s\n" % (_stamp(), threading.current_thread().name[:16], str(text).rstrip())
+    line = "%s [%s] %s\n" % (_stamp(), threading.current_thread().name[:16],
+                             redact(text).rstrip())
     try:
         sys.stderr.write(line)
         sys.stderr.flush()
     except (OSError, ValueError, AttributeError):
         pass
     _write(line)
+
+
+class MediaLogger:
+    """yt-dlp's logger.
+
+    A bare logging.Logger has no handler here, so every yt-dlp warning and error
+    was dropped instead of reaching the file, and those are the messages that say
+    why a page gave back a thin format list. Progress chatter stays out.
+    """
+
+    def _emit(self, label, message, args):
+        try:
+            text = (message % args) if args else str(message)
+        except (TypeError, ValueError):
+            text = "%s %s" % (message, args)
+        log("%s: %s" % (label, text))
+
+    def debug(self, message, *args, **kwargs):
+        pass
+
+    def info(self, message, *args, **kwargs):
+        pass
+
+    def warning(self, message, *args, **kwargs):
+        self._emit("yt-dlp warning", message, args)
+
+    def error(self, message, *args, **kwargs):
+        self._emit("yt-dlp error", message, args)
+
+    def critical(self, message, *args, **kwargs):
+        self._emit("yt-dlp error", message, args)
 
 
 def log_exception(text, error=None):
@@ -96,8 +195,9 @@ def _job_lines(engine):
         return ["jobs: unavailable (%r)" % (error,)]
     if not jobs:
         return ["jobs: none"]
-    lines = ["jobs: %d" % len(jobs)]
-    for job in jobs:
+    shown = jobs[-JOBS_IN_REPORT:]
+    lines = ["jobs: %d (newest %d shown)" % (len(jobs), len(shown))]
+    for job in shown:
         lines.append("  %s %s/%s %s%% %sB %s %s" % (
             job.get("id"), job.get("state"), job.get("phase"),
             job.get("percent"), job.get("bytes"),
@@ -133,5 +233,20 @@ def export_bundle(engine=None, extra=None):
     lines.extend(tail())
     path = config.files_dir() / ("nazel-report-%s.txt" % stamp)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # The report is what gets shared, so the job URLs in it are redacted too.
+    path.write_text(redact("\n".join(lines)) + "\n", encoding="utf-8")
+    _prune_reports(path.parent)
     return path
+
+
+def _prune_reports(directory, keep=REPORT_KEEP):
+    """Every export used to stay on the phone forever; keep the newest few."""
+    try:
+        paths = sorted(directory.glob("nazel-report-*.txt"))
+    except OSError:
+        return
+    for old in paths[:-keep] if len(paths) > keep else []:
+        try:
+            old.unlink()
+        except OSError:
+            pass

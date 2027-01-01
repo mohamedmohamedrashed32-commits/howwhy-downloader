@@ -1,5 +1,4 @@
 """Media scanning, extraction and transfer; the queue itself is nazel/queue.py."""
-import logging
 import re
 import shutil
 import threading
@@ -9,14 +8,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import android, config, cookies, extract, formats, jobs, muxer, native, publish, queue, sites, settings
-from .logs import log, log_exception
+from .logs import MediaLogger, log, log_exception
 from .transfer import (CancelRequested, PauseRequested, check_control,
                        detail as _detail, ensure_media, expired_url, pretty_name,
                        retryable, short as _short, sniff_container)
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
-media_log = logging.getLogger("nazel.yt_dlp")
+media_log = MediaLogger()
 
 
 def extract_url(text):

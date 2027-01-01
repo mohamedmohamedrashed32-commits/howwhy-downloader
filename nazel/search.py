@@ -5,7 +5,7 @@ same source it downloads from, and a picked result goes through exactly the same
 scan and download path as a pasted link.
 """
 from . import extract
-from .logs import log, log_exception
+from .logs import MediaLogger, log, log_exception
 
 MAX_RESULTS = 12
 
@@ -35,6 +35,7 @@ def results(query, limit=MAX_RESULTS, options=None):
 
     opts = dict(options or {})
     opts.update({"quiet": True, "no_warnings": True, "noprogress": True,
+                 "logger": MediaLogger(),
                  "extract_flat": True, "skip_download": True, "no_color": True,
                  "socket_timeout": 20, "retries": 3})
     try:

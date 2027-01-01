@@ -4,14 +4,12 @@ A site module that can read the page itself answers first (nazel/sites), then
 yt-dlp, then the second implementation in nazel/fallback. Nothing here writes a
 file or knows about the queue: the engine owns both.
 """
-import logging
-
 import yt_dlp
 
 from . import cookies, formats, muxer, sites
-from .logs import log, log_exception
+from .logs import MediaLogger, log, log_exception
 
-media_log = logging.getLogger("nazel.yt_dlp")
+media_log = MediaLogger()
 
 _RUNTIME_LOGGED = [False]
 
