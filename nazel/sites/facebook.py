@@ -25,6 +25,7 @@ QUALITY_KEYS = (
     ("hd_src", "hd"),
     ("sd_src", "sd"),
 )
+HEIGHTS = {"hd": 720, "sd": 360}
 
 
 def _get(url):
@@ -46,20 +47,27 @@ def formats_from_html(html):
     """Every distinct MP4 the page offers, best first, in page order."""
     found = []
     seen = set()
+    labels = {}
     for key, quality in QUALITY_KEYS:
         pattern = re.compile(r'"%s"\s*:\s*"([^"]+)"' % re.escape(key))
         for match in pattern.finditer(html):
             url = _unquote(match.group(1))
-            if not url.startswith("http") or url in seen:
+            if not url.startswith("http"):
                 continue
-            seen.add(url)
-            found.append({
-                "format_id": "facebook-%s-%d" % (quality, len(found) + 1),
-                "ext": "mp4", "url": url, "http_headers": dict(HEADERS),
-                "vcodec": "h264", "acodec": "aac",
-                "height": 720 if quality == "hd" else 360,
-                "protocol": "https",
-            })
+            # The same URL is often published under an HD and an SD key; the best
+            # label it earned is the one to keep, and each file appears once.
+            labels[url] = "hd" if labels.get(url) == "hd" else quality
+    for url, quality in labels.items():
+        if url in seen:
+            continue
+        seen.add(url)
+        found.append({
+            "format_id": "facebook-%s-%d" % (quality, len(found) + 1),
+            "ext": "mp4", "url": url, "http_headers": dict(HEADERS),
+            "vcodec": "h264", "acodec": "aac",
+            "height": HEIGHTS[quality],
+            "protocol": "https",
+        })
     return found
 
 

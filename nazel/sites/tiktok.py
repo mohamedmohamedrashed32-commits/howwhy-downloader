@@ -53,20 +53,34 @@ def formats_from_html(html):
     video = info.get("video") or {}
     candidates = []
     if video.get("playAddr"):
-        candidates.append(video["playAddr"])
+        candidates.append((video["playAddr"], int(video.get("height") or 0), 0))
     for entry in video.get("bitrateInfo") or []:
-        address = ((entry or {}).get("PlayAddr") or {}).get("UrlList") or []
-        candidates.extend(address)
+        entry = entry or {}
+        address = (entry.get("PlayAddr") or {}).get("UrlList") or []
+        gear = entry.get("GearName") or ""
+        height = 0
+        if "720" in gear:
+            height = 720
+        elif "1080" in gear:
+            height = 1080
+        elif "540" in gear:
+            height = 540
+        bitrate = int(entry.get("Bitrate") or 0)
+        for url in address:
+            candidates.append((url, height, bitrate))
     formats = []
     seen = set()
-    for url in candidates:
+    for url, height, bitrate in candidates:
         if not str(url).startswith("http") or url in seen:
             continue
         seen.add(url)
+        label = "%dp" % height if height else ("%dkbps" % (bitrate // 1000) if bitrate else "sd")
         formats.append({
-            "format_id": "tiktok-%d" % (len(formats) + 1),
+            "format_id": "tiktok-%s-%d" % (label, len(formats) + 1),
             "ext": "mp4", "url": url, "http_headers": dict(HEADERS),
-            "vcodec": "h264", "acodec": "aac", "protocol": "https",
+            "vcodec": "h264", "acodec": "aac",
+            "height": height, "tbr": (bitrate / 1000.0) if bitrate else None,
+            "protocol": "https",
         })
     return formats
 
@@ -80,4 +94,14 @@ def extract(url, opener=None):
     formats = formats_from_html(html)
     if not formats:
         return None
-    return {"id": "", "title": "", "formats": formats}
+    title = ""
+    match = DATA_BLOCK.search(html)
+    if match:
+        try:
+            data = json.loads(match.group(1))
+        except ValueError:
+            data = {}
+        item = _walk(data, ("itemInfo",)) or {}
+        info = (item.get("itemInfo") or {}).get("itemStruct") or {}
+        title = " ".join(str(info.get("desc") or "").split())[:120]
+    return {"id": "", "title": title, "formats": formats}
