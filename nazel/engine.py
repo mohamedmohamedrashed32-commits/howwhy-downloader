@@ -66,7 +66,6 @@ class Engine:
             store=self.job_store, state=self.state, lock=self._lock,
             pending=self._queue, active=self._active, controls=self._controls,
             start_job=self._start_worker, aggregate=self._aggregate_from_active,
-            set_row=lambda job, **changes: queue.set_job_row(self, job, **changes),
             scanning=lambda: self._scan_running)
 
         self._scan_running = False
@@ -384,10 +383,10 @@ class Engine:
         return self._aggregate_from_active()
 
     def _find_row_for_job(self, job):
-        return queue.find_row_for_job(self, job)
+        return self.runner.find_row(job)
 
     def _set_job_row(self, job, **changes):
-        return queue.set_job_row(self, job, **changes)
+        return self.runner.set_row(job, **changes)
 
     @staticmethod
     def _is_transient_network_error(error):

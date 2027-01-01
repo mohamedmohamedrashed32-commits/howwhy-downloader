@@ -18,12 +18,13 @@ class Queue:
     """Dispatch and progress aggregation, built from the pieces it uses.
 
     It gets the store, the lock, the view state, the pending list, the active
-    set, the controls, and the two callables that belong to the engine: start a
-    worker, and update a row. Nothing here reaches into the engine itself.
+    set, the controls, and two callables that belong to the engine: start a
+    worker, and read the current scan flag. Nothing here reaches into the engine
+    itself; the rows it touches are read and written through the view state.
     """
 
     def __init__(self, store, state, lock, pending, active, controls,
-                 start_job, aggregate, set_row, scanning):
+                 start_job, aggregate, scanning):
         self.store = store
         self.state = state
         self.lock = lock
@@ -32,8 +33,26 @@ class Queue:
         self.controls = controls
         self.start_job = start_job
         self.aggregate = aggregate
-        self.set_row = set_row
         self.scanning = scanning
+
+    def find_row(self, job):
+        """The visible row this job owns, or None once it is no longer shown."""
+        if job.get("url") != self.state.url:
+            return None
+        row = self.state.find_row(job["format_id"])
+        if row is None or row.get("job_id") != job.get("id"):
+            return None
+        return row
+
+    def set_row(self, job, **changes):
+        """Update a visible row only while it still belongs to this exact job."""
+        if job.get("url") != self.state.url:
+            return False
+        row = self.state.find_row(job["format_id"])
+        if row is None or row.get("job_id") != job.get("id"):
+            return False
+        self.state.set_row(job["format_id"], **changes)
+        return True
 
     def dispatch_locked(self):
         while self.pending and len(self.active) < settings.get()["max_workers"]:
@@ -47,26 +66,6 @@ class Queue:
             self.start_job(job_id)
         self.state.update(progress=self.aggregate(),
                           busy=bool(self.scanning() or self.active or self.pending))
-
-def find_row_for_job(engine, job):
-    if job.get("url") != engine.state.url:
-        return None
-    row = engine.state.find_row(job["format_id"])
-    if row is None or row.get("job_id") != job.get("id"):
-        return None
-    return row
-
-
-def set_job_row(engine, job, **changes):
-    """Update a visible row only while it still belongs to this exact job."""
-    if job.get("url") != engine.state.url:
-        return False
-    row = engine.state.find_row(job["format_id"])
-    if row is None or row.get("job_id") != job.get("id"):
-        return False
-    engine.state.set_row(job["format_id"], **changes)
-    return True
-
 
 def is_transient_network_error(error):
     """Network interruptions are resumable; permanent extraction errors are not."""
