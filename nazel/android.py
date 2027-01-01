@@ -322,8 +322,9 @@ def update_notification(text, percent=None, finished=False):
 # ----- one notification per download
 JOB_NOTIFICATION_BASE = 1000
 JOB_NOTIFICATION_SLOTS = 900
-# A finished notification is there to be read, so it outlives the next sync.
-FINISHED_KEEP_SECONDS = 1800
+# A finished notification is the only trace of a download that finished while
+# the user was not looking, so it stays until they dismiss it. The cap keeps a
+# long session from turning into a column of them.
 FINISHED_KEEP_COUNT = 10
 JOB_ACTION = "com.nazel.downloader.JOB_ACTION"
 _posted_ids = set()
@@ -495,10 +496,6 @@ def sync_job_notifications(jobs, finished=None):
         # A job that came back (a retry, a resume) is not finished any more.
         for back in [key for key in _finished_ids if key in current]:
             _finished_ids.pop(back, None)
-        now = time.monotonic()
-        for expired in [key for key, when in _finished_ids.items()
-                        if now - when > FINISHED_KEEP_SECONDS]:
-            _finished_ids.pop(expired, None)
         # A long session would otherwise leave a column of finished notifications.
         while len(_finished_ids) > FINISHED_KEEP_COUNT:
             oldest = min(_finished_ids, key=_finished_ids.get)
