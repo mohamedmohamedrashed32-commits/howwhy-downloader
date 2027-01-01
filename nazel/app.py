@@ -17,6 +17,7 @@ SECOND_WAIT_SECONDS = 10.0
 WARMUP_DELAY_SECONDS = 10.0
 
 COMMAND_PREFIX = "notification-command"
+DELETE_PREFIX = "delete-result"
 
 
 def apply_notification_commands(engine, folder=None):
@@ -58,6 +59,37 @@ def apply_notification_commands(engine, folder=None):
                 continue
             applied += 1
     return applied
+
+
+def apply_delete_results(folder=None):
+    """Drop the record of a file the system confirmed it deleted.
+
+    DeleteActivity writes the answer the user gave to Android's own confirmation;
+    "ok" is the only outcome that means the file is gone, so it is the only one
+    that removes the record.
+    """
+    folder = folder or config.files_dir()
+    confirmed = 0
+    for path in sorted(folder.glob(DELETE_PREFIX + "-*.txt")):
+        record_id = path.name[len(DELETE_PREFIX) + 1:-4]
+        try:
+            outcome = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        if not record_id:
+            continue
+        if outcome == "ok":
+            from . import downloads
+            downloads.remove(record_id)
+            confirmed += 1
+            log("delete confirmed by the system: %s" % record_id)
+        else:
+            log("delete not confirmed (%s): %s" % (outcome or "empty", record_id))
+    return confirmed
 
 
 def _warm_up(running=None):
@@ -124,6 +156,7 @@ def run_service():
         while True:
             try:
                 apply_notification_commands(running.engine)
+                apply_delete_results()
             except OSError:
                 pass
             time.sleep(0.25)

@@ -255,6 +255,13 @@ def main(argv):
                   " android:theme=\"@android:style/Theme.Black.NoTitleBar.Fullscreen\" />\n        ")
         if "PlayerActivity" not in text:
             text = text.replace("</application>", player + "</application>", 1)
+        # Deleting a row this install does not own needs the system's own
+        # confirmation, and only an Activity can show it and hear the answer.
+        deleter = ("\n        <activity android:name=\"com.nazel.downloader.DeleteActivity\""
+                   " android:exported=\"false\" android:noHistory=\"true\""
+                   " android:theme=\"@android:style/Theme.Translucent.NoTitleBar\" />\n        ")
+        if "DeleteActivity" not in text:
+            text = text.replace("</application>", deleter + "</application>", 1)
     # Give the activity a dark window theme before Android creates the WebView.
     activity_tag = re.search(r"<activity\b(?:\{\{.*?\}\}|\{\%.*?\%\}|[^>{])*?>", text, re.DOTALL)
     if not activity_tag:

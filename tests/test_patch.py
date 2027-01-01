@@ -72,6 +72,20 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class DeleteActivityPatchTest(unittest.TestCase):
+    def test_the_manifest_declares_the_activity_that_asks_to_delete(self):
+        source = (ROOT / "tools" / "patch_p4a.py").read_text(encoding="utf-8")
+        self.assertIn("com.nazel.downloader.DeleteActivity", source)
+        self.assertIn("Theme.Translucent.NoTitleBar", source)
+
+    def test_the_activity_writes_its_answer_where_the_app_looks(self):
+        source = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                  / "DeleteActivity.java").read_text(encoding="utf-8")
+        self.assertIn("delete-result-", source)
+        self.assertIn("createDeleteRequest", source)
+        self.assertIn("RESULT_OK", source)
+
+
 class PlayerActivityPatchTest(unittest.TestCase):
     def test_the_manifest_declares_the_player_activity(self):
         from tests.support import ROOT

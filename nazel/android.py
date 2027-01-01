@@ -700,24 +700,33 @@ def content_uri_exists(uri):
         return None
 
 
-def _request_delete(resolver, parsed):
-    """API 30+: let the system ask the user to delete a row the app does not own."""
-    try:
-        MediaStore = _autoclass("android.provider.MediaStore")
-        MediaStore.createDeleteRequest(resolver, [parsed]).send()
-        return True
-    except Exception as error:
-        log("delete request unavailable: %r" % (error,))
-        return False
+def request_delete(uri, record_id):
+    """Ask the system to delete a row this install does not own.
+
+    The answer cannot come back here: only an Activity can start the system's
+    confirmation and receive its result, so DeleteActivity does that and writes
+    "ok", "cancelled" or "failed" to the app's private folder, where
+    app.apply_delete_results picks it up. The record must survive until then.
+    """
+    if _context is None:
+        raise OSError("Android context is not ready")
+    Intent = _autoclass("android.content.Intent")
+    intent = Intent(_context, app_class("com.nazel.downloader.DeleteActivity"))
+    intent.putExtra("uri", str(uri))
+    intent.putExtra("id", str(record_id))
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    _context.startActivity(intent)
+    return True
 
 
-def delete_content_uri(uri):
+def delete_content_uri(uri, record_id=""):
     """Delete one published file.
 
-    Returns "deleted" when the row is gone, "requested" when Android put its own
-    confirmation in front of the user (a row this install no longer owns, which
-    happens after a reinstall), and raises when neither was possible. The caller
-    must not drop its record on "requested": the file is still there.
+    Returns "deleted" when the row is gone, "requested" when Android has put its
+    own confirmation in front of the user (a row this install no longer owns,
+    which happens after a reinstall), and raises when neither was possible. The
+    caller must not drop its record on "requested": the file is still there until
+    the user answers, and the answer arrives as a file, not as a return value.
     """
     if _context is None:
         raise OSError("Android context is not ready")
@@ -729,7 +738,7 @@ def delete_content_uri(uri):
         deleted = resolver.delete(parsed, None, None)
     except Exception as error:
         log("direct delete refused: %r" % (error,))
-        if _request_delete(resolver, parsed):
+        if record_id and request_delete(uri, record_id):
             return "requested"
         raise
     if int(deleted) == 0:

@@ -141,6 +141,22 @@ class AndroidTest(TempHomeTest):
         thread.join(1)
         self.assertEqual(answer.get("error"), "no share sheet")
 
+    def test_a_refused_delete_goes_through_the_activity_that_can_show_it(self):
+        # Only an Activity can start Android's delete confirmation and hear the
+        # answer, so a row we do not own must go through DeleteActivity.
+        fake = self.java(in_service=True)
+        context = fake.get("org.kivy.android.PythonService").mService
+        context.getContentResolver.return_value.delete.side_effect = RuntimeError(
+            "SecurityException: not owner")
+        Intent = fake.get("android.content.Intent")
+        outcome = android.delete_content_uri("content://media/external/downloads/5", "rec-1")
+        self.assertEqual(outcome, "requested")
+        context.startActivity.assert_called_once()
+        self.assertEqual(Intent.return_value.putExtra.call_count, 2)
+        extras = [call.args for call in Intent.return_value.putExtra.call_args_list]
+        self.assertIn(("uri", "content://media/external/downloads/5"), extras)
+        self.assertIn(("id", "rec-1"), extras)
+
     def test_service_can_save_without_an_activity(self):
         # regression: the service used mActivity, which is null in its process
         fake = self.java(in_service=True)

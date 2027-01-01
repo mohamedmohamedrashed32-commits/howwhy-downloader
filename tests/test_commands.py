@@ -20,6 +20,44 @@ class FakeEngine:
         self.calls.append(("cancel-all", None))
 
 
+class DeleteResultTest(TempHomeTest):
+    """The system's delete confirmation answers with a file, not a return value."""
+
+    def folder(self):
+        path = self.home / "results"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def record(self, name="clip.mp4"):
+        from nazel import downloads
+        return downloads.add(name, {"uri": "content://media/external/downloads/1",
+                                    "path": "", "display_name": name, "size": 10,
+                                    "mime": "video/mp4"}, "video")
+
+    def test_an_approved_delete_drops_the_record(self):
+        from nazel import downloads
+        record = self.record()
+        folder = self.folder()
+        (folder / ("delete-result-%s.txt" % record["id"])).write_text("ok\n", encoding="utf-8")
+        self.assertEqual(app.apply_delete_results(folder), 1)
+        self.assertIsNone(downloads.get(record["id"]))
+
+    def test_a_cancelled_delete_keeps_the_record(self):
+        from nazel import downloads
+        record = self.record()
+        folder = self.folder()
+        (folder / ("delete-result-%s.txt" % record["id"])).write_text("cancelled\n", encoding="utf-8")
+        self.assertEqual(app.apply_delete_results(folder), 0)
+        self.assertIsNotNone(downloads.get(record["id"]))
+
+    def test_the_answer_is_consumed_once(self):
+        record = self.record()
+        folder = self.folder()
+        (folder / ("delete-result-%s.txt" % record["id"])).write_text("ok\n", encoding="utf-8")
+        app.apply_delete_results(folder)
+        self.assertEqual(list(folder.glob("delete-result-*")), [])
+
+
 class CommandTest(TempHomeTest):
     def folder(self):
         path = self.home / "commands"

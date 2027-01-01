@@ -430,7 +430,8 @@ class Handler(BaseHTTPRequestHandler):
                     if android.run_on_main(
                             lambda: android.content_uri_exists(record.get("uri", ""))) is not False:
                         outcome = android.run_on_main(
-                            lambda: android.delete_content_uri(record.get("uri", "")))
+                            lambda: android.delete_content_uri(
+                                record.get("uri", ""), record["id"]))
                         if outcome == "requested":
                             # Android is asking the user to confirm. The file is
                             # still there, so the row stays until they answer.
