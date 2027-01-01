@@ -295,6 +295,19 @@ class AndroidTest(TempHomeTest):
         self.assertIsNone(synced.call_args[0][1],
                           "a paused job lost the notification with its resume button")
 
+    def test_a_pile_of_finished_notifications_is_capped(self):
+        fake, manager = self.notifications()
+        ids = []
+        for index in range(12):
+            job = {"id": "%032x" % (index + 1), "title": "clip %d" % index,
+                   "state": "done", "percent": 100}
+            android.sync_job_notifications([], job)
+            ids.append(android._job_notification_id(job["id"]))
+        self.assertLessEqual(len(android._finished_ids), android.FINISHED_KEEP_COUNT)
+        cancelled = [call[0][0] for call in manager.cancel.call_args_list]
+        self.assertIn(ids[0], cancelled, "the oldest finished notification is the one dropped")
+        self.assertNotIn(ids[-1], cancelled)
+
     def test_finished_file_share_uses_content_uri_and_read_grant(self):
         fake = self.java(in_service=True)
         android.share_content_uri("content://media/external/downloads/9", "video/mp4")

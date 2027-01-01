@@ -147,7 +147,12 @@
           return;
         }
         $('body').textContent = '';
-        $('body').appendChild(notice('مقدرتش أوصل للتطبيق. جرّب تاني.', false));
+        $('body').appendChild(notice('مقدرتش أوصل للتطبيق.', false,
+          function () {
+            pollFailures = 0;
+            $('body').textContent = '';
+            poll();
+          }, 'حاول تاني'));
       });
   }
   $('close').addEventListener('click', close);

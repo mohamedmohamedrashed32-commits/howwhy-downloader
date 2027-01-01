@@ -324,6 +324,7 @@ JOB_NOTIFICATION_BASE = 1000
 JOB_NOTIFICATION_SLOTS = 900
 # A finished notification is there to be read, so it outlives the next sync.
 FINISHED_KEEP_SECONDS = 1800
+FINISHED_KEEP_COUNT = 10
 JOB_ACTION = "com.nazel.downloader.JOB_ACTION"
 _posted_ids = set()
 _finished_ids = {}
@@ -498,6 +499,11 @@ def sync_job_notifications(jobs, finished=None):
         for expired in [key for key, when in _finished_ids.items()
                         if now - when > FINISHED_KEEP_SECONDS]:
             _finished_ids.pop(expired, None)
+        # A long session would otherwise leave a column of finished notifications.
+        while len(_finished_ids) > FINISHED_KEEP_COUNT:
+            oldest = min(_finished_ids, key=_finished_ids.get)
+            _finished_ids.pop(oldest, None)
+            manager.cancel(oldest)
         for stale in list(_posted_ids):
             if stale in current or stale in (finished_id, foreground):
                 continue
