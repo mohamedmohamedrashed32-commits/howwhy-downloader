@@ -16,6 +16,8 @@ import re
 import urllib.request
 from pathlib import Path
 
+from .logs import log
+
 USER_AGENT = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
 MAX_PAGE_BYTES = 3 * 1024 * 1024
@@ -37,7 +39,10 @@ VIDEO_TAGS = (
     re.compile(r'"(?:hd_src|sd_src)"\s*:\s*"([^"]+)"'),
 )
 CONTAINERS = (
-    (".m3u8", "mp4"), (".mp4", "mp4"), (".m4v", "mp4"), (".webm", "webm"),
+    # A playlist is not a file: the app has no segment downloader on this path,
+    # so it must not be offered as a video the transfer could only fetch as text.
+    (".m3u8", "m3u8"), (".mpd", "mpd"),
+    (".mp4", "mp4"), (".m4v", "mp4"), (".webm", "webm"),
     (".mkv", "mkv"), (".mov", "mov"), (".m4a", "m4a"), (".mp3", "mp3"),
     (".ogg", "ogg"), (".opus", "opus"), (".aac", "aac"), (".ts", "ts"),
 )
@@ -94,12 +99,15 @@ def search(url, timeout=TIMEOUT):
     page = fetch_page(url, timeout)
     match = TITLE.search(page) or TITLE_ALT.search(page)
     title = _unescape(match.group(1)) if match else ""
-    formats, seen = [], set()
+    formats, seen, playlists = [], set(), 0
     for candidate in candidates(page):
         format_id = "direct-" + hashlib.sha1(candidate.encode("utf-8")).hexdigest()[:10]
         if format_id in seen:
             continue
         seen.add(format_id)
+        if _container(candidate) in ("m3u8", "mpd"):
+            playlists += 1
+            continue
         formats.append({
             "format_id": format_id,
             "ext": _container(candidate),
@@ -111,6 +119,8 @@ def search(url, timeout=TIMEOUT):
             "filesize": head_size(candidate, timeout),
             "http_headers": dict(HEADERS),
         })
+    if playlists:
+        log("fallback: %d playlist URL(s) skipped, no segment downloader here" % playlists)
     if not formats:
         raise OSError("مفيش ملف فيديو ظاهر في الصفحة دي")
     return {"id": hashlib.sha1(url.encode("utf-8")).hexdigest()[:11], "title": title,

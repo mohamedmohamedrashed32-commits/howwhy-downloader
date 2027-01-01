@@ -1,5 +1,11 @@
-"""Turn yt-dlp's format list into the two lists the page shows. Pure functions."""
+"""Turn yt-dlp's format list into the two lists the page shows.
+
+Pure functions apart from the one line build_rows writes when it hides a
+format: a thin quality list has to be able to explain itself in the log.
+"""
 import re
+
+from .logs import log
 
 AUDIO_EXTS = {"m4a", "mp3", "opus", "aac", "wav", "flac", "ogg", "oga"}
 DIRECT_EXTS = AUDIO_EXTS | {"mp4", "webm", "mkv", "mov"}
@@ -9,14 +15,22 @@ AAC = ("mp4a.40.", "aac")
 # Segment streams need a remuxer we deliberately do not ship, so a direct file
 # of the same quality is always worth more than an HLS/DASH one.
 SEGMENT_PROTOCOLS = ("m3u8", "http_dash_segments", "dash", "mhtml")
+SEGMENT_SUFFIXES = (".m3u8", ".mpd")
 VIEWS_NOISE = re.compile(
     r"(?i)\s*[|•]\s*[^|•]*(views?|reactions?|plays?|likes?|مشاهدات|مشاهدة|تفاعلات|تفاعل|إعجاب)[^|•]*$")
 
 
 def direct(fmt):
-    """True when the format downloads as one plain file over http(s)."""
+    """True when the format downloads as one plain file over http(s).
+
+    A playlist URL is not a file even when the site calls its protocol https:
+    the app's own transfer would save the playlist itself as the video.
+    """
     protocol = str(fmt.get("protocol") or "").lower()
-    return not any(protocol.startswith(item) for item in SEGMENT_PROTOCOLS)
+    if any(protocol.startswith(item) for item in SEGMENT_PROTOCOLS):
+        return False
+    url = str(fmt.get("url") or "").split("?", 1)[0].lower()
+    return not url.endswith(SEGMENT_SUFFIXES)
 
 
 def clean_title(raw):
@@ -71,26 +85,30 @@ def _row(fmt, kind, label, size, audio_id=None):
     ext = fmt["ext"].lower()
     return {"id": str(fmt["format_id"]), "label": label, "kind": kind,
             "meta": "%s  ·  %s" % (ext.upper(), human_size(size)),
-            "size": size, "audio_id": audio_id,
+            "size": size, "audio_id": audio_id, "ext": ext,
+            "direct": direct(fmt),
             "height": fmt.get("height") or 0, "abr": fmt.get("abr") or 0,
             "state": "idle", "percent": 0}
 
 
 def _classify(fmt, merge_audio, duration=0):
-    """Return (row, preferred) for one usable format, else None.
+    """Return (row, preferred) for one usable format, else (None, reason).
 
-    `preferred` marks MP4 video and M4A audio; other containers are only shown
-    when a site offers nothing preferred.
+    `preferred` marks a direct MP4 video or M4A audio: the same quality in a
+    container the device plays with no help. Everything else is still offered
+    when it is the only way to that quality, and the log says what was left out.
     """
     ext = (fmt.get("ext") or "").lower()
     vcodec, acodec = fmt.get("vcodec"), fmt.get("acodec")
-    if not fmt.get("format_id") or fmt.get("has_drm") or ext in SKIPPED_EXTS:
-        return None
-    if vcodec == "none" and acodec == "none":
-        return None
+    if not fmt.get("format_id"):
+        return None, "no format id"
+    if fmt.get("has_drm"):
+        return None, "DRM"
+    if ext in SKIPPED_EXTS or (vcodec == "none" and acodec == "none"):
+        return None, "not media"
     unknown = vcodec is None and acodec is None  # e.g. a direct media link
     if unknown and ext not in DIRECT_EXTS:
-        return None
+        return None, "container we cannot play"
 
     size, height = size_of(fmt) or estimate_size(fmt, duration), fmt.get("height")
     if vcodec == "none" or (vcodec is None and ext in AUDIO_EXTS):
@@ -106,13 +124,13 @@ def _classify(fmt, merge_audio, duration=0):
             return _row(fmt, "video", label, size), True
         if (ext != "mp4" or not direct(fmt) or not merge_audio
                 or not (vcodec or "").lower().startswith(H264)):
-            return None
+            return None, "video-only with nothing to join it to"
         label = "%dp  فيديو" % height if height else "فيديو"
         total = size + size_of(merge_audio) if size else 0
         return _row(fmt, "merge", label, total, str(merge_audio["format_id"])), True
 
     if not unknown and not acodec:
-        return None
+        return None, "no codec the device knows"
     if height:
         label = "%dp  مع صوت" % height
     else:
@@ -140,6 +158,32 @@ def _dedupe(rows):
     return kept
 
 
+def _video_rank(row):
+    """At one quality: a direct MP4 file first, then an MP4 join, then the rest."""
+    ext = (row.get("ext") or "").lower()
+    return (bool(row.get("direct")), ext == "mp4", row["kind"] != "merge",
+            row.get("size") or 0)
+
+
+def _one_per_quality(rows):
+    """One row per real quality, so a 1080p in another container is not hidden.
+
+    The quality is the height; a row with no height is its own quality per
+    container, because there is nothing better to tell them apart.
+    """
+    kept, order = {}, []
+    for row in rows:
+        height = row.get("height") or 0
+        key = height if height else ("container", row.get("ext") or "")
+        current = kept.get(key)
+        if current is None:
+            kept[key] = row
+            order.append(key)
+        elif _video_rank(row) > _video_rank(current):
+            kept[key] = row
+    return [kept[key] for key in order]
+
+
 def _recommended(rows):
     """The best balance: closest to 1080p, the higher one on a tie."""
     if not rows:
@@ -151,21 +195,34 @@ def _recommended(rows):
 def build_rows(formats, allow_merge, duration=0):
     """Video rows (always with sound) first, then audio rows."""
     merge_audio = merge_audio_track(formats) if allow_merge else None
-    buckets = {(kind, best): [] for kind in ("video", "audio") for best in (True, False)}
-    seen = set()
+    video_rows, audio_rows, seen, hidden = [], [], set(), {}
     for fmt in formats:
-        result = _classify(fmt, merge_audio, duration)
-        if result is None or result[0]["id"] in seen:
+        row, preferred = _classify(fmt, merge_audio, duration)
+        if row is None:
+            hidden[preferred] = hidden.get(preferred, 0) + 1
             continue
-        row, preferred = result
+        if row["id"] in seen:
+            continue
         seen.add(row["id"])
-        buckets["audio" if row["kind"] == "audio" else "video", preferred].append(row)
+        if row["kind"] == "audio":
+            audio_rows.append((row, preferred))
+        else:
+            video_rows.append(row)
 
-    video = _dedupe(buckets["video", True] or buckets["video", False])
-    audio = _dedupe(buckets["audio", True] or buckets["audio", False])
+    # A video row in a container we would not pick first is still worth more
+    # than no row at that quality: the transfer path hands anything that is not
+    # a plain file to yt-dlp, which does read playlists.
+    video = _one_per_quality(video_rows)
+    preferred_audio = [row for row, preferred in audio_rows if preferred]
+    audio = _dedupe(preferred_audio or [row for row, _ in audio_rows])
     video.sort(key=lambda r: (r["height"], r["size"]), reverse=True)
     audio.sort(key=lambda r: (r["abr"], r["size"]), reverse=True)
     video, audio = video[:MAX_VIDEO_ROWS], audio[:MAX_AUDIO_ROWS]
+    if hidden:
+        log("formats: %d row(s) shown, %d hidden (%s)" % (
+            len(video) + len(audio),
+            sum(hidden.values()),
+            ", ".join("%s: %d" % item for item in sorted(hidden.items()))))
     best = _recommended(video)
     if best is not None:
         best["recommended"] = True

@@ -1,7 +1,9 @@
 import unittest
+from unittest import mock
 
 from tests.support import YT_FORMATS
-from nazel.formats import build_rows, clean_title, human_size
+from nazel import formats as formats_module
+from nazel.formats import build_rows, clean_title, direct, human_size
 
 
 def ids(rows, *kinds):
@@ -51,6 +53,74 @@ class DirectFiles(unittest.TestCase):
         rows = build_rows(formats, False, 213)
         self.assertEqual([r["id"] for r in rows], ["140"])
         self.assertEqual(rows[0]["size"], 3449447)
+
+    def test_a_higher_quality_in_a_playlist_is_not_hidden_by_a_lower_direct_file(self):
+        """The quality the user picks is the point; the container is a detail."""
+        formats = [
+            {"format_id": "hls-1080", "ext": "mp4", "protocol": "m3u8_native",
+             "vcodec": "avc1.640028", "acodec": "mp4a.40.2", "height": 1080, "tbr": 4000},
+            {"format_id": "direct-360", "ext": "mp4", "protocol": "https",
+             "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "height": 360,
+             "filesize": 9000000},
+        ]
+        rows = build_rows(formats, True)
+        self.assertEqual([r["id"] for r in rows], ["hls-1080", "direct-360"])
+
+    def test_at_one_quality_the_plain_file_wins(self):
+        formats = [
+            {"format_id": "hls-720", "ext": "mp4", "protocol": "m3u8_native",
+             "vcodec": "avc1.4d401f", "acodec": "mp4a.40.2", "height": 720, "tbr": 3000},
+            {"format_id": "direct-720", "ext": "mp4", "protocol": "https",
+             "vcodec": "avc1.4d401f", "acodec": "mp4a.40.2", "height": 720,
+             "filesize": 40000000},
+        ]
+        rows = build_rows(formats, True)
+        self.assertEqual([r["id"] for r in rows], ["direct-720"])
+
+    def test_a_progressive_webm_is_kept_beside_an_mp4(self):
+        """Android plays VP8/VP9 in WebM; dropping it hid qualities the page offered."""
+        formats = [
+            {"format_id": "18", "ext": "mp4", "protocol": "https", "vcodec": "avc1.42001E",
+             "acodec": "mp4a.40.2", "height": 360, "filesize": 9000000},
+            {"format_id": "43", "ext": "webm", "protocol": "https", "vcodec": "vp8",
+             "acodec": "opus", "height": 480, "filesize": 8000000},
+        ]
+        rows = build_rows(formats, True)
+        self.assertEqual([r["id"] for r in rows], ["43", "18"],
+                         "the WebM quality the page offers is not hidden by the MP4")
+
+    def test_one_row_per_height_so_the_labels_stay_distinct(self):
+        formats = [
+            {"format_id": "18", "ext": "mp4", "protocol": "https", "vcodec": "avc1.42001E",
+             "acodec": "mp4a.40.2", "height": 360, "filesize": 9000000},
+            {"format_id": "43", "ext": "webm", "protocol": "https", "vcodec": "vp8",
+             "acodec": "opus", "height": 360, "filesize": 8000000},
+        ]
+        self.assertEqual([r["id"] for r in build_rows(formats, True)], ["18"])
+
+    def test_a_playlist_url_is_never_a_plain_file(self):
+        self.assertFalse(direct({"ext": "mp4", "protocol": "https",
+                                 "url": "https://cdn.example.com/v/master.m3u8?sig=1"}))
+        self.assertFalse(direct({"ext": "mp4", "protocol": "https",
+                                 "url": "https://cdn.example.com/v/manifest.mpd"}))
+        self.assertTrue(direct({"ext": "mp4", "protocol": "https",
+                                "url": "https://cdn.example.com/v/clip.mp4"}))
+
+    def test_what_was_hidden_is_said_in_the_log(self):
+        from tests.support import TempHomeTest  # noqa: F401  (kept for symmetry)
+        formats = [
+            {"format_id": "drm1", "ext": "mp4", "vcodec": "avc1", "acodec": "none",
+             "height": 720, "has_drm": True},
+            {"format_id": "v1", "ext": "webm", "vcodec": "vp9", "acodec": "none",
+             "height": 2160},
+        ]
+        with mock.patch.object(formats_module, "log") as written:
+            rows = build_rows(formats, True)
+        self.assertEqual(rows, [])
+        self.assertTrue(written.called)
+        line = written.call_args[0][0]
+        self.assertIn("DRM: 1", line)
+        self.assertIn("video-only", line)
 
     def test_the_page_counters_are_stripped_from_the_title(self):
         self.assertEqual(clean_title("مشاكل | 12K views · 513 reactions"), "مشاكل")
