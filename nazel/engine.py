@@ -366,6 +366,11 @@ class Engine:
         """Rebuild one notification per queued, running or paused job."""
         if not config.IS_ANDROID:
             return
+        if finished and str(finished.get("state") or "") == "paused":
+            # A paused job is still pending: it belongs in the list, where its
+            # notification carries the resume button, not in the finished slot
+            # whose notification has no actions at all.
+            finished = None
         try:
             pending = [job for job in self.job_store.list()
                        if job.get("state") in ("queued", "running", "paused")]

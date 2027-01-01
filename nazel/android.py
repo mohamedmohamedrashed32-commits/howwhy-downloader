@@ -14,6 +14,7 @@ import os
 import queue as _queue
 import shutil
 import threading
+import time
 from urllib.parse import quote
 
 from . import config
@@ -320,16 +321,43 @@ def update_notification(text, percent=None, finished=False):
 
 # ----- one notification per download
 JOB_NOTIFICATION_BASE = 1000
+JOB_NOTIFICATION_SLOTS = 900
+# A finished notification is there to be read, so it outlives the next sync.
+FINISHED_KEEP_SECONDS = 1800
 JOB_ACTION = "com.nazel.downloader.JOB_ACTION"
 _posted_ids = set()
+_finished_ids = {}
 _foreground_id = [NOTIFICATION_ID]
+_id_by_job = {}
+_job_by_id = {}
 
 
 def _job_notification_id(job_id):
+    """A stable notification id per job, with no two live jobs sharing one.
+
+    Six hex digits folded into 100000 collided: one download's notification
+    silently replaced another's, and the cancel button under it acted on the
+    job that happened to own the number.
+    """
+    key = str(job_id or "")
+    existing = _id_by_job.get(key)
+    if existing is not None:
+        return existing
     try:
-        return JOB_NOTIFICATION_BASE + (int(str(job_id)[:6], 16) % 100000)
+        candidate = JOB_NOTIFICATION_BASE + 1 + (int(key[:6], 16) % JOB_NOTIFICATION_SLOTS)
     except (TypeError, ValueError):
-        return JOB_NOTIFICATION_BASE
+        candidate = JOB_NOTIFICATION_BASE + 1
+    limit = JOB_NOTIFICATION_BASE + JOB_NOTIFICATION_SLOTS
+    for _ in range(JOB_NOTIFICATION_SLOTS):
+        if _job_by_id.get(candidate, key) == key:
+            break
+        candidate = JOB_NOTIFICATION_BASE + 1 if candidate >= limit else candidate + 1
+    if len(_id_by_job) > 300:
+        for old in list(_id_by_job)[:100]:
+            _job_by_id.pop(_id_by_job.pop(old), None)
+    _id_by_job[key] = candidate
+    _job_by_id[candidate] = key
+    return candidate
 
 
 def _size_text(value):
@@ -355,8 +383,9 @@ def _job_action_pending(job_id, command, offset):
                         str(host.getPackageName()) + ".CancelDownloadReceiver")
     intent.putExtra("job_id", str(job_id))
     intent.putExtra("command", str(command))
+    # Room for every action of one job between it and the next job's ids.
     return PendingIntent.getBroadcast(
-        host, _job_notification_id(job_id) + offset, intent,
+        host, _job_notification_id(job_id) * 10 + offset, intent,
         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
 
 
@@ -461,15 +490,26 @@ def sync_job_notifications(jobs, finished=None):
         if finished and finished.get("id"):
             finished_id = _job_notification_id(finished["id"])
             manager.notify(finished_id, _finished_notification(finished).build())
+            _finished_ids[finished_id] = time.monotonic()
+        # A job that came back (a retry, a resume) is not finished any more.
+        for back in [key for key in _finished_ids if key in current]:
+            _finished_ids.pop(back, None)
+        now = time.monotonic()
+        for expired in [key for key, when in _finished_ids.items()
+                        if now - when > FINISHED_KEEP_SECONDS]:
+            _finished_ids.pop(expired, None)
         for stale in list(_posted_ids):
-            if stale not in current and stale not in (finished_id, foreground):
-                manager.cancel(stale)
+            if stale in current or stale in (finished_id, foreground):
+                continue
+            if stale in _finished_ids:
+                continue
+            manager.cancel(stale)
         _posted_ids.clear()
         _posted_ids.update(current)
-        if finished_id is not None:
-            _posted_ids.add(finished_id)
+        _posted_ids.update(_finished_ids)
         previous = _foreground_id[0]
-        if previous != foreground and previous not in current and previous != finished_id:
+        if (previous != foreground and previous not in current
+                and previous not in _finished_ids and previous != finished_id):
             manager.cancel(previous)
         _foreground_id[0] = foreground
     except Exception as error:

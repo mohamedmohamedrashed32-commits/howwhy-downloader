@@ -241,6 +241,60 @@ class AndroidTest(TempHomeTest):
         self.assertIn("استكمال", labels)
         self.assertIn("إلغاء", labels)
 
+    def notifications(self):
+        fake = self.java(in_service=True)
+        service = fake.get("org.kivy.android.PythonService").mService
+        service.getPackageName.return_value = "com.nazel.downloader"
+        android._posted_ids.clear()
+        android._finished_ids.clear()
+        android._id_by_job.clear()
+        android._job_by_id.clear()
+        android._foreground_id[0] = android.NOTIFICATION_ID
+        return fake, service.getSystemService.return_value
+
+    def test_a_finished_notification_survives_the_next_sync(self):
+        fake, manager = self.notifications()
+        done = {"id": "c" * 32, "title": "three", "state": "done", "percent": 100}
+        android.sync_job_notifications([], done)
+        finished_id = android._job_notification_id("c" * 32)
+        manager.cancel.reset_mock()
+        android.sync_job_notifications([], None)
+        cancelled = [call[0][0] for call in manager.cancel.call_args_list]
+        self.assertNotIn(finished_id, cancelled,
+                         "the finished notification was torn down by the next event")
+
+    def test_a_retried_job_gets_its_own_notification_again(self):
+        fake, manager = self.notifications()
+        done = {"id": "c" * 32, "title": "three", "state": "done", "percent": 100}
+        android.sync_job_notifications([], done)
+        finished_id = android._job_notification_id("c" * 32)
+        self.assertIn(finished_id, android._finished_ids)
+        android.sync_job_notifications([{"id": "c" * 32, "title": "three",
+                                        "state": "running", "percent": 5}], None)
+        self.assertNotIn(finished_id, android._finished_ids,
+                         "a job that is running again is not a finished one")
+
+    def test_two_jobs_whose_ids_used_to_fold_together_stay_apart(self):
+        self.java(in_service=True)
+        android._id_by_job.clear()
+        android._job_by_id.clear()
+        first = android._job_notification_id("000001" + "a" * 26)
+        second = android._job_notification_id("000001" + "b" * 26)
+        self.assertNotEqual(first, second)
+        self.assertEqual(android._job_notification_id("000001" + "a" * 26), first,
+                         "a job keeps its notification id")
+
+    def test_a_paused_job_is_never_posted_as_finished(self):
+        from nazel import engine
+        from nazel.state import State
+        subject = engine.Engine(State())
+        paused = {"id": "d" * 32, "title": "four", "state": "paused", "percent": 20}
+        with mock.patch.object(engine.android, "sync_job_notifications") as synced, \
+                mock.patch.object(engine.config, "IS_ANDROID", True):
+            subject.sync_notifications(paused)
+        self.assertIsNone(synced.call_args[0][1],
+                          "a paused job lost the notification with its resume button")
+
     def test_finished_file_share_uses_content_uri_and_read_grant(self):
         fake = self.java(in_service=True)
         android.share_content_uri("content://media/external/downloads/9", "video/mp4")
