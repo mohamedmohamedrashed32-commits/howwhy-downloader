@@ -33,10 +33,18 @@ public final class CancelDownloadReceiver extends BroadcastReceiver {
         // the service is draining the folder.
         File commands = new File(context.getFilesDir(),
                 "notification-command-" + System.currentTimeMillis() + ".txt");
-        try (FileOutputStream out = new FileOutputStream(commands, false)) {
+        // Written beside the target and renamed into place: the service drains
+        // every *.txt it finds, and an empty file that has not been written yet
+        // would be read as a press with no command and thrown away.
+        File temp = new File(commands.getAbsolutePath() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temp, false)) {
             out.write(command.getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
+            if (!temp.renameTo(commands)) {
+                temp.delete();
+            }
         } catch (Exception error) {
+            temp.delete();
             NazelLog.line("notification action: command write failed: "
                     + NazelLog.describe(error));
         }

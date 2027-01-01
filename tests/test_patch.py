@@ -131,6 +131,17 @@ class PlayerActivityPatchTest(unittest.TestCase):
                       "with no ETag the URL is the only identity there is")
         self.assertIn("savedTotal != probe.total", native)
 
+    def test_a_command_file_appears_only_when_it_is_complete(self):
+        from tests.support import ROOT
+        receiver = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                    / "CancelDownloadReceiver.java").read_text(encoding="utf-8")
+        self.assertIn('getAbsolutePath() + ".tmp"', receiver)
+        self.assertIn("temp.renameTo(commands)", receiver)
+        delete = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                  / "DeleteActivity.java").read_text(encoding="utf-8")
+        self.assertIn('getAbsolutePath() + ".tmp"', delete)
+        self.assertIn("temp.renameTo(target)", delete)
+
     def test_the_java_side_writes_the_same_log_lines_as_python(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"

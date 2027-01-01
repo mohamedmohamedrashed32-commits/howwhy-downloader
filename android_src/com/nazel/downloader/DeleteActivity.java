@@ -65,12 +65,22 @@ public final class DeleteActivity extends Activity {
     /** The outcome goes where the app already looks: a file in its private folder. */
     private void writeResult(String outcome) {
         File target = new File(getFilesDir(), "delete-result-" + recordId + ".txt");
+        // Written beside the target and renamed into place: the app reads every
+        // *.txt it finds, and a file that appears before its bytes do reads as
+        // an empty answer and is consumed.
+        File temp = new File(target.getAbsolutePath() + ".tmp");
         FileOutputStream out = null;
         try {
-            out = new FileOutputStream(target);
+            out = new FileOutputStream(temp);
             out.write((outcome + "\n").getBytes("UTF-8"));
+            out.getFD().sync();
+            out.close();
+            out = null;
+            if (!temp.renameTo(target)) {
+                temp.delete();
+            }
         } catch (IOException ignored) {
-            // Nothing left to do: the record simply stays.
+            temp.delete();
         } finally {
             if (out != null) {
                 try {
