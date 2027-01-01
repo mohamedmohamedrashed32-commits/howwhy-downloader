@@ -58,6 +58,17 @@ class Engine:
         self._queue = []
         self._active = set()
         self._controls = {}
+
+        # The runner gets the pieces it uses, not the engine: the store, the lock,
+        # the view state, the queue it drains, the controls it reads, and three
+        # callables that belong to the engine.
+        self.runner = queue.Queue(
+            store=self.job_store, state=self.state, lock=self._lock,
+            pending=self._queue, active=self._active, controls=self._controls,
+            start_job=self._start_worker, aggregate=self._aggregate_from_active,
+            set_row=lambda job, **changes: queue.set_job_row(self, job, **changes),
+            scanning=lambda: self._scan_running)
+
         self._scan_running = False
         self._scan_epoch = 0
         self._extract_lock = threading.Lock()
@@ -353,11 +364,24 @@ class Engine:
     sniff_container = staticmethod(sniff_container)
     _ensure_media = staticmethod(ensure_media)
 
+    def _start_worker(self, job_id):
+        """Start one worker thread for a job the runner has just marked running."""
+        thread = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
+        self.worker = thread
+        thread.start()
+
+    def _aggregate_from_active(self):
+        """Average progress of the jobs running right now."""
+        running = [self.job_store.get(item) for item in self._active]
+        running = [job for job in running if job]
+        return (sum(int(job["percent"] or 0) for job in running) / len(running)
+                if running else 0.0)
+
     def _dispatch_locked(self):
-        return queue.dispatch_locked(self)
+        return self.runner.dispatch_locked()
 
     def _aggregate_locked(self):
-        return queue.aggregate_locked(self)
+        return self._aggregate_from_active()
 
     def _find_row_for_job(self, job):
         return queue.find_row_for_job(self, job)

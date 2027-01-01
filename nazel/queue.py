@@ -14,29 +14,39 @@ from .logs import log, log_exception
 from .transfer import CancelRequested, PauseRequested, short as _short
 
 
-def dispatch_locked(engine):
-    while engine._queue and len(engine._active) < settings.get()["max_workers"]:
-        job_id = engine._queue.pop(0)
-        job = engine.job_store.get(job_id)
-        if not job or job["state"] not in ("queued", "paused"):
-            continue
-        engine._active.add(job_id)
-        engine.job_store.update(job_id, state="running", error="")
-        queued_job = engine.job_store.get(job_id)
-        engine._set_job_row(queued_job, state="active")
-        thread = threading.Thread(target=engine._run_job, args=(job_id,), daemon=True)
-        engine.worker = thread
-        thread.start()
-    engine.state.update(progress=engine._aggregate_locked(),
-                      busy=bool(engine._scan_running or engine._active or engine._queue))
+class Queue:
+    """Dispatch and progress aggregation, built from the pieces it uses.
 
+    It gets the store, the lock, the view state, the pending list, the active
+    set, the controls, and the two callables that belong to the engine: start a
+    worker, and update a row. Nothing here reaches into the engine itself.
+    """
 
-def aggregate_locked(engine):
-    jobs_now = [engine.job_store.get(i) for i in engine._active]
-    jobs_now = [j for j in jobs_now if j]
-    return (sum(int(j["percent"] or 0) for j in jobs_now) / len(jobs_now)
-            if jobs_now else 0.0)
+    def __init__(self, store, state, lock, pending, active, controls,
+                 start_job, aggregate, set_row, scanning):
+        self.store = store
+        self.state = state
+        self.lock = lock
+        self.pending = pending
+        self.active = active
+        self.controls = controls
+        self.start_job = start_job
+        self.aggregate = aggregate
+        self.set_row = set_row
+        self.scanning = scanning
 
+    def dispatch_locked(self):
+        while self.pending and len(self.active) < settings.get()["max_workers"]:
+            job_id = self.pending.pop(0)
+            job = self.store.get(job_id)
+            if not job or job["state"] not in ("queued", "paused"):
+                continue
+            self.active.add(job_id)
+            self.store.update(job_id, state="running", error="")
+            self.set_row(self.store.get(job_id), state="active")
+            self.start_job(job_id)
+        self.state.update(progress=self.aggregate(),
+                          busy=bool(self.scanning() or self.active or self.pending))
 
 def find_row_for_job(engine, job):
     if job.get("url") != engine.state.url:
