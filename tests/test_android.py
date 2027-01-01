@@ -40,6 +40,9 @@ class AndroidTest(TempHomeTest):
             reset = mock.patch.object(android, name, None)
             reset.start()
             self.addCleanup(reset.stop)
+        cache = mock.patch.object(android, "_app_classes", {})
+        cache.start()
+        self.addCleanup(cache.stop)
         android.init()
         return fake
 
@@ -80,6 +83,31 @@ class AndroidTest(TempHomeTest):
             time.sleep(0.005)
         thread.join(1)
         self.assertEqual(answer.get("value"), main_thread)
+
+    def test_a_silent_main_thread_does_not_fail_the_button(self):
+        # A blocked main thread used to mean a dead button and a 30 second wait.
+        self.java()
+        android._main_thread = -1  # a thread that is not this one and never pumps
+        answer = {}
+        started = time.monotonic()
+        answer["value"] = android.run_on_main(lambda: "ran here", timeout=0.2)
+        self.assertEqual(answer["value"], "ran here")
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_the_call_runs_once_even_when_the_pump_wins_the_race(self):
+        self.java()
+        android._main_thread = -1
+        calls = []
+        result = {}
+        thread = threading.Thread(
+            target=lambda: result.setdefault(
+                "value", android.run_on_main(lambda: calls.append(1) or "done", timeout=0.5)))
+        thread.start()
+        time.sleep(0.2)
+        android.pump_main()
+        thread.join(3)
+        self.assertEqual(result.get("value"), "done")
+        self.assertEqual(len(calls), 1, "the share sheet must not open twice")
 
     def test_a_failure_on_the_main_thread_comes_back_to_the_caller(self):
         self.java()

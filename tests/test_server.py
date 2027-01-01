@@ -239,6 +239,36 @@ class ServerTest(TempHomeTest):
         self.assertTrue(target.exists(), "the file stays when the option is off")
         self.assertIsNone(downloads.get(record["id"]))
 
+    def test_a_refused_delete_keeps_the_record_and_says_so(self):
+        # Telling the user the file is gone when Android refused the delete is
+        # worse than saying the delete failed.
+        record = downloads.add("Clip", {"uri": "content://media/external/downloads/9",
+            "path": "", "display_name": "clip.mp4", "size": 2048,
+            "mime": "video/mp4"}, "video")
+        from nazel import android, config
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "content_uri_exists", return_value=True), \
+                mock.patch.object(android, "delete_content_uri",
+                                  side_effect=RuntimeError("SecurityException: not owner")):
+            result = self.post("/api/downloads/delete", {"id": record["id"]})
+        self.assertFalse(result["deleted"])
+        self.assertTrue(result["kept_file"])
+        self.assertIn("SecurityException", result["error"])
+        self.assertIsNotNone(downloads.get(record["id"]), "the row must stay")
+
+    def test_a_delete_the_system_must_confirm_keeps_the_record(self):
+        record = downloads.add("Clip", {"uri": "content://media/external/downloads/10",
+            "path": "", "display_name": "clip.mp4", "size": 2048,
+            "mime": "video/mp4"}, "video")
+        from nazel import android, config
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "content_uri_exists", return_value=True), \
+                mock.patch.object(android, "delete_content_uri", return_value="requested"):
+            result = self.post("/api/downloads/delete", {"id": record["id"]})
+        self.assertFalse(result["deleted"])
+        self.assertTrue(result["kept_file"])
+        self.assertIsNotNone(downloads.get(record["id"]))
+
     def test_job_routes_and_job_listing_require_the_session_cookie(self):
         self.assertEqual(json.load(self.open("/api/jobs"))["jobs"], [])
         for path in ("/api/jobs",):

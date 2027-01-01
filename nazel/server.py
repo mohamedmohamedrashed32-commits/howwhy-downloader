@@ -429,8 +429,15 @@ class Handler(BaseHTTPRequestHandler):
                 if config.IS_ANDROID:
                     if android.run_on_main(
                             lambda: android.content_uri_exists(record.get("uri", ""))) is not False:
-                        android.run_on_main(
+                        outcome = android.run_on_main(
                             lambda: android.delete_content_uri(record.get("uri", "")))
+                        if outcome == "requested":
+                            # Android is asking the user to confirm. The file is
+                            # still there, so the row stays until they answer.
+                            log("downloads delete: the system asked the user")
+                            return self._json({"deleted": False, "kept_file": True,
+                                               "error": "أندرويد محتاج تأكيد المسح. وافق على الرسالة "
+                                                        "اللي ظهرت، وبعدها امسح السجل."})
                 else:
                     from pathlib import Path
                     target = Path(record.get("path", ""))
@@ -440,11 +447,17 @@ class Handler(BaseHTTPRequestHandler):
                 log("downloads delete: done")
                 return self._json({"deleted": True})
             except Exception as error:
-                # The file is already gone; the row must still be removable.
                 log("delete download failed: %r" % (error,))
-                downloads.remove(record["id"])
-                return self._json({"deleted": True, "file_missing": True,
-                                   "error": "الملف كان مش موجود؛ اتمسح السجل."})
+                message = str(error)
+                if "مش موجود" in message or "اتمسح" in message:
+                    # The file is already gone; the row must still be removable.
+                    downloads.remove(record["id"])
+                    return self._json({"deleted": True, "file_missing": True,
+                                       "error": "الملف كان مش موجود؛ اتمسح السجل."})
+                # A refusal is not a deletion: say so and keep the row, rather
+                # than telling the user the file is gone when it is not.
+                return self._json({"deleted": False, "kept_file": True,
+                                   "error": "مقدرتش أمسح الملف من التطبيق (%s)." % _reason(error)})
         if path == "/api/search":
             query = str(payload.get("query", ""))[:120]
             try:

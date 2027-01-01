@@ -34,6 +34,7 @@ _service = None
 _loader = None
 _main_thread = None
 _main_calls = _queue.Queue()
+_app_classes = {}
 _wake_lock = None
 _wake_lock_refs = 0
 _wake_lock_guard = threading.RLock()
@@ -57,44 +58,81 @@ def init():
     # The only place the app's own loader can be had: this thread was started by
     # the app, so its lookup already sees classes.dex.
     _loader = _context.getClassLoader()
+    # Resolve one app class here, once, and say so in the log. It answers from
+    # the phone without a computer: resolved here and failing later means the
+    # thread or the loader; failing here means the class is not in the APK.
+    try:
+        app_class("com.nazel.downloader.NativeDownloader")
+        log("app class probe: resolved on the main thread")
+    except Exception as error:
+        log("app class probe: NOT resolvable on the main thread: %r" % (error,))
 
 
-def app_instance(name):
-    """A new instance of an app-owned Java class, from any thread.
+def app_class(name):
+    """The app's own Class object, resolved once, usable from any thread.
 
     `autoclass` would fail here on a worker thread (see the module docstring).
-    Asking the app's loader for the class works everywhere, and the instance it
-    returns reflects like any other, so its methods are called normally.
+    Asking the app's loader for the class works everywhere, and once resolved the
+    object is a plain reference: no FindClass and no loadClass afterwards.
     """
     if _loader is None:
         raise RuntimeError("android.init() has not run")
-    Class = _autoclass("java.lang.Class")
-    return Class.forName(str(name), True, _loader).newInstance()
+    name = str(name)
+    resolved = _app_classes.get(name)
+    if resolved is None:
+        Class = _autoclass("java.lang.Class")
+        resolved = Class.forName(name, True, _loader)
+        _app_classes[name] = resolved
+    return resolved
 
 
-def run_on_main(call, timeout=15.0):
+def app_instance(name):
+    """A new instance of an app-owned Java class, from any thread."""
+    return app_class(name).newInstance()
+
+
+def run_on_main(call, timeout=8.0):
     """Run a Java call on the main thread and return what it returns.
 
     The page's buttons arrive on an HTTP thread. The share sheet and
     startActivity belong on the main thread, and a class lookup there is the one
     that cannot go wrong, so every user-facing Java action comes through here.
+
+    A main thread that does not answer is not a reason to fail the button: the
+    call runs on the calling thread instead. startActivity and notify do not
+    strictly need the UI thread, so inline is a slower worst case rather than a
+    dead button. The claim flag keeps the two from ever both running it, which
+    would open the share sheet twice.
     """
     if _main_thread == threading.get_ident() or _main_thread is None:
         return call()
-    done = threading.Event()
+    finished = threading.Event()
+    guard = threading.Lock()
+    claimed = [False]
     box = {}
 
     def invoke():
+        with guard:
+            if claimed[0]:
+                return
+            claimed[0] = True
         try:
             box["value"] = call()
         except BaseException as error:  # handed back to the calling thread
             box["error"] = error
         finally:
-            done.set()
+            finished.set()
 
     _main_calls.put(invoke)
-    if not done.wait(timeout):
-        raise OSError("main thread did not answer in %.0fs" % timeout)
+    if not finished.wait(timeout):
+        with guard:
+            mine = not claimed[0]
+            if mine:
+                claimed[0] = True
+        if mine:
+            log("main thread did not answer in %.0fs; running the call here" % timeout)
+            return call()
+        finished.wait(timeout)
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -655,16 +693,41 @@ def content_uri_exists(uri):
         return None
 
 
+def _request_delete(resolver, parsed):
+    """API 30+: let the system ask the user to delete a row the app does not own."""
+    try:
+        MediaStore = _autoclass("android.provider.MediaStore")
+        MediaStore.createDeleteRequest(resolver, [parsed]).send()
+        return True
+    except Exception as error:
+        log("delete request unavailable: %r" % (error,))
+        return False
+
+
 def delete_content_uri(uri):
+    """Delete one published file.
+
+    Returns "deleted" when the row is gone, "requested" when Android put its own
+    confirmation in front of the user (a row this install no longer owns, which
+    happens after a reinstall), and raises when neither was possible. The caller
+    must not drop its record on "requested": the file is still there.
+    """
     if _context is None:
         raise OSError("Android context is not ready")
     Uri = _autoclass("android.net.Uri")
     Downloads = _autoclass("android.provider.MediaStore$Downloads")
     resolver = _context.getContentResolver()
-    deleted = resolver.delete(Uri.parse(str(uri)), None, None)
+    parsed = Uri.parse(str(uri))
+    try:
+        deleted = resolver.delete(parsed, None, None)
+    except Exception as error:
+        log("direct delete refused: %r" % (error,))
+        if _request_delete(resolver, parsed):
+            return "requested"
+        raise
     if int(deleted) == 0:
         raise OSError("الملف مش موجود أو اتمسح من خارج التطبيق")
-    return int(deleted)
+    return "deleted"
 
 
 def device_summary():
