@@ -26,6 +26,9 @@ OBSIDIAN = 0xFF09090B - 2 ** 32
 CHANNEL_ID = "nazel-service"
 NOTIFICATION_ID = 1  # p4a gives the first declared service this id
 WAKE_LOCK_MS = 60 * 60 * 1000
+# Renewed well before the lease runs out: a download can last longer than an
+# hour, and the lock silently goes away with the screen off if nobody renews it.
+WAKE_LOCK_RENEW_MS = 50 * 60 * 1000
 MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
         ".webm": "video/webm", ".mkv": "video/x-matroska", ".opus": "audio/ogg",
         ".ogg": "audio/ogg", ".aac": "audio/aac", ".mov": "video/quicktime",
@@ -42,7 +45,9 @@ _main_wake = threading.Event()
 _app_classes = {}
 _wake_lock = None
 _wake_lock_refs = 0
+_wake_lock_at = 0.0
 _wake_lock_guard = threading.RLock()
+_notification_guard = threading.RLock()
 
 
 def _autoclass(name):
@@ -478,6 +483,14 @@ def sync_job_notifications(jobs, finished=None):
     host = _service or _context
     if host is None:
         return
+    # The queue, the watcher and a retry can all call this, and every one of them
+    # rewrites the posted and finished sets: without the lock two runs interleave
+    # and one cancels a notification the other just put up.
+    with _notification_guard:
+        _sync_job_notifications_locked(host, jobs, finished)
+
+
+def _sync_job_notifications_locked(host, jobs, finished=None):
     try:
         Context = _autoclass("android.content.Context")
         Manager = _autoclass("android.app.NotificationManager")
@@ -590,7 +603,7 @@ def online():
 
 def acquire_wake_lock():
     """Hold one shared partial wake lock while at least one job is running."""
-    global _wake_lock, _wake_lock_refs
+    global _wake_lock, _wake_lock_refs, _wake_lock_at
     if _context is None:
         return None
     try:
@@ -601,11 +614,43 @@ def acquire_wake_lock():
                 power = _context.getSystemService(Context.POWER_SERVICE)
                 _wake_lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nazel:downloads")
                 _wake_lock.acquire(WAKE_LOCK_MS)
+                _wake_lock_at = time.monotonic()
             _wake_lock_refs += 1
             return _WakeLease()
     except Exception as error:
         log("no wake lock: %r" % (error,))
         return None
+
+
+def renew_wake_lock(now=None):
+    """Take the wake lock again before its lease runs out.
+
+    Android drops a wake lock when its timeout passes, and a long download with
+    the screen off then loses the CPU in the middle. Renewing on the watcher tick
+    keeps one lease alive for the whole transfer, and nothing is renewed once no
+    job holds it.
+    """
+    global _wake_lock, _wake_lock_at
+    moment = time.monotonic() if now is None else now
+    try:
+        with _wake_lock_guard:
+            if _wake_lock is None or _wake_lock_refs <= 0:
+                return False
+            if moment - _wake_lock_at < WAKE_LOCK_RENEW_MS / 1000.0:
+                return False
+            try:
+                if _wake_lock.isHeld():
+                    _wake_lock.release()
+                _wake_lock.acquire(WAKE_LOCK_MS)
+                _wake_lock_at = moment
+                log("wake lock renewed")
+                return True
+            except Exception as error:
+                log("wake lock renew failed: %r" % (error,))
+                return False
+    except Exception as error:
+        log("wake lock renew failed: %r" % (error,))
+        return False
 
 
 def release_wake_lock(lease):
@@ -622,6 +667,7 @@ def release_wake_lock(lease):
                 if _wake_lock.isHeld():
                     _wake_lock.release()
                 _wake_lock = None
+                _wake_lock_at = 0.0
     except Exception as error:
         log("wake lock release failed: %r" % (error,))
 
