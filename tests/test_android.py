@@ -167,8 +167,11 @@ class AndroidTest(TempHomeTest):
         android.share_content_uri("content://media/external/downloads/9", "video/mp4")
         cast = sys.modules["jnius"].cast
         names = [call.args[0] for call in cast.call_args_list]
-        self.assertIn("android.os.Parcelable", names)
-        self.assertIn("java.lang.CharSequence", names)
+        self.assertEqual(names, ["android.os.Parcelable", "android.os.Parcelable"],
+                         "cast() refuses a Python str, so the label is not cast")
+        for call in cast.call_args_list:
+            self.assertIsInstance(call.args[1], mock.MagicMock,
+                                  "only a Java object can be cast")
 
     def test_the_notification_receiver_is_named_with_two_strings(self):
         # setClassName(Context, String) lost to (String, String) on the phone.

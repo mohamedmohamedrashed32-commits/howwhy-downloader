@@ -528,13 +528,6 @@ def _parcelable(value):
     return cast("android.os.Parcelable", value)
 
 
-def _text(value):
-    """Say out loud that this string is a CharSequence."""
-    from jnius import cast
-
-    return cast("java.lang.CharSequence", str(value))
-
-
 def share_content_uri(uri, mime="*/*"):
     """Share a MediaStore item without exposing a filesystem path."""
     if _context is None:
@@ -551,7 +544,10 @@ def share_content_uri(uri, mime="*/*"):
     # which is what broke the share sheet and the log export on the phone.
     intent.putExtra(Intent_.EXTRA_STREAM, _parcelable(parsed))
     intent.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
-    intent.setClipData(ClipData.newRawUri(_text(""), _parcelable(parsed)))
+    # The label stays a Python string: newRawUri has one overload, so there is
+    # nothing to disambiguate, and cast() refuses a str ("Cannot convert str to
+    # jnius.JavaClass"), which is how the first attempt at this fix failed.
+    intent.setClipData(ClipData.newRawUri("", _parcelable(parsed)))
     chooser = Intent_.createChooser(intent, "مشاركة الملف")
     chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
     chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
