@@ -12,7 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, cookies, downloads, android, media, settings
+from . import config, cookies, downloads, android, logs, media, settings
 from .logs import log, log_exception
 
 MAX_BODY = 1024 * 1024
@@ -42,6 +42,15 @@ ASSETS = {
     "/share.html": ("share.html", "text/html; charset=utf-8"),
     "/share.js": ("share.js", "text/javascript; charset=utf-8"),
 }
+
+
+def _ytdlp_version():
+    """The bundled extractor's version, so a report can name it."""
+    try:
+        import yt_dlp
+        return str(getattr(yt_dlp.version, "__version__", "") or "")
+    except Exception:
+        return ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -173,7 +182,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/jobs":
             return self._json({"jobs": state_engine_jobs(self.server.engine)})
         if url.path == "/api/settings":
-            return self._json(settings.get())
+            values = settings.get()
+            values["ytdlp_version"] = _ytdlp_version()
+            return self._json(values)
         if url.path == "/api/media":
             return self._stream_media(query.get("id", [""])[0])
         if url.path == "/api/downloads":
@@ -354,6 +365,7 @@ class Handler(BaseHTTPRequestHandler):
                 # when the next download finishes.
                 with engine._lock:
                     engine._dispatch_locked()
+                result["ytdlp_version"] = _ytdlp_version()
                 return self._json({"saved": True, "settings": result})
             except ValueError as error:
                 return self._json({"saved": False, "error": str(error)})
@@ -365,6 +377,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"accepted": engine.resume(str(payload.get("id", "")))})
         if path == "/api/jobs/cancel":
             return self._json({"accepted": engine.cancel(str(payload.get("id", "")))})
+        if path == "/api/maintenance/clear":
+            try:
+                removed = logs.clear()
+            except Exception as error:
+                log("log clear failed: %r" % (error,))
+                removed = 0
+            return self._json({"cleared": True, "files": removed,
+                               "temp": engine.clear_temp()})
         if path == "/api/jobs/retry":
             return self._json({"accepted": engine.retry(str(payload.get("id", "")))})
         if path == "/api/jobs/clear":

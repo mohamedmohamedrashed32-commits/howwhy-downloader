@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -50,6 +51,29 @@ class JobStoreWriteRateTest(TempHomeTest):
             store.flush()
         self.assertEqual(calls["n"], 1)
         self.assertEqual(jobs.JobStore().get(job["id"])["percent"], 41)
+
+
+class PruneTest(TempHomeTest):
+    """Finished jobs are rows nobody can act on, and they carry their streams."""
+
+    def test_old_finished_jobs_are_dropped_and_live_ones_are_not(self):
+        store = jobs.JobStore()
+        now = time.time()
+        old = store.create("https://example.com/old", {"id": "18", "kind": "video"},
+                           "/jobs/old", "old")
+        store.update(old["id"], state="done")
+        store.update(old["id"], created_at=now - 30 * 86400)
+        fresh = store.create("https://example.com/new", {"id": "18", "kind": "video"},
+                             "/jobs/new", "new")
+        store.update(fresh["id"], state="done")
+        live = store.create("https://example.com/live", {"id": "18", "kind": "video"},
+                            "/jobs/live", "live")
+        store.update(live["id"], state="paused")
+        store.update(live["id"], created_at=now - 30 * 86400)
+        dropped = store.prune(keep=1, days=7, now=now)
+        self.assertEqual(dropped, [old["id"]])
+        self.assertIsNotNone(store.get(fresh["id"]))
+        self.assertIsNotNone(store.get(live["id"]), "a paused job is not pruned")
 
 
 class JobStoreTest(TempHomeTest):

@@ -400,6 +400,25 @@ class Engine:
             return False
         return android.on_wifi() is False
 
+    def clear_temp(self):
+        """Delete what is finished with: staging, and the folders of old jobs.
+
+        The partial files of a job that is still queued, running or paused are
+        never touched, so this cannot lose a download in progress.
+        """
+        removed = 0
+        staging = config.files_dir() / "staging"
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+            removed += 1
+        for job_id in self.job_store.prune():
+            job = self.job_store.get(job_id) or {}
+            folder = Path(str(job.get("folder") or ""))
+            if str(folder) and folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+        return removed
+
     def pump_gate(self):
         """Let a job that was waiting for Wi-Fi start now that it is back."""
         with self._lock:

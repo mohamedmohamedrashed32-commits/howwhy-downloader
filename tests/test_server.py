@@ -33,6 +33,19 @@ class ServerTest(TempHomeTest):
     def post(self, path, payload):
         return json.load(self.open(path, data=json.dumps(payload).encode()))
 
+    def test_the_settings_screen_can_name_the_yt_dlp_version(self):
+        values = json.load(self.open("/api/settings"))
+        self.assertIn("ytdlp_version", values)
+        self.assertTrue(values["ytdlp_version"], "the version is how a report names the extractor")
+
+    def test_one_button_clears_the_log_and_the_temporary_files(self):
+        from nazel import logs
+        logs.log("a line to be cleared")
+        self.assertTrue((logs.config.files_dir() / logs.LOG_NAME).is_file())
+        result = self.post("/api/maintenance/clear", {})
+        self.assertTrue(result["cleared"])
+        self.assertFalse((logs.config.files_dir() / logs.LOG_NAME).is_file())
+
     def test_a_screen_request_is_handed_out_once(self):
         from nazel.state import State
         state = State()

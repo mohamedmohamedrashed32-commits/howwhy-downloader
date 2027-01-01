@@ -239,6 +239,25 @@ def export_bundle(engine=None, extra=None):
     return path
 
 
+def clear():
+    """Empty the log, its previous generation and every exported report."""
+    folder = config.files_dir()
+    removed = 0
+    for name in (LOG_NAME, PREVIOUS_NAME):
+        try:
+            (folder / name).unlink()
+            removed += 1
+        except OSError:
+            pass
+    for path in folder.glob("nazel-report-*.txt"):
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def _prune_reports(directory, keep=REPORT_KEEP):
     """Every export used to stay on the phone forever; keep the newest few."""
     try:

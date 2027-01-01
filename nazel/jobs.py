@@ -136,6 +136,29 @@ class JobStore:
             return [dict(x) for x in sorted(self._jobs.values(),
                     key=lambda item: item["created_at"])]
 
+    def prune(self, keep=50, days=7, now=None):
+        """Forget finished jobs: the newest `keep`, and anything younger than `days`.
+
+        The store grew with every download for the life of the install, and each
+        record carries its streams. A job that is over and old is a row nobody
+        can act on.
+        """
+        moment = time.time() if now is None else now
+        finished = ("done", "failed", "cancelled")
+        with self._lock:
+            over = sorted((job for job in self._jobs.values() if job.get("state") in finished),
+                          key=lambda job: job.get("created_at") or 0, reverse=True)
+            drop = []
+            for index, job in enumerate(over):
+                age = moment - (job.get("created_at") or 0)
+                if index >= keep and age > days * 86400:
+                    drop.append(job["id"])
+            for job_id in drop:
+                self._jobs.pop(job_id, None)
+            if drop:
+                self._write_locked()
+            return drop
+
     def remove(self, job_id):
         with self._lock:
             if self._jobs.pop(str(job_id), None) is None:
