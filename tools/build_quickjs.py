@@ -53,7 +53,15 @@ def main():
         source = next(work.glob("quickjs-*"))
         build = work / "build"
         build.mkdir()
-        sources = [str(p) for p in source.glob("*.c")]
+        # The tarball's root also holds qjsc.c, run-test262.c, unicode_gen.c and
+        # friends, each with its own main(): compiling them all cannot link.
+        names = ("qjs.c", "quickjs.c", "quickjs-libc.c", "cutils.c",
+                 "libregexp.c", "libunicode.c", "dtoa.c")
+        sources = [str(source / name) for name in names if (source / name).is_file()]
+        missing = [name for name in names if not (source / name).is_file()]
+        if missing:
+            print("quickjs: missing %s, skipping" % ", ".join(missing))
+            return 0
         command = [str(cc), "-O2", "-D_GNU_SOURCE", "-DCONFIG_BIGNUM", "-lm",
                    "-o", str(build / "qjs")] + sources
         print("quickjs: compiling %d sources" % len(sources))

@@ -325,7 +325,7 @@ def bundle_js_runtime():
         return
     text = spec.read_text(encoding="utf-8")
     line = "android.add_libs_arm64_v8a = libs/arm64-v8a/*.so\n"
-    present = "libqjs.so" in text
+    present = "android.add_libs_arm64_v8a" in text
     built = Path("libs/arm64-v8a/libqjs.so").is_file()
     if built and not present:
         spec.write_text(text.replace("[app]\n", "[app]\n" + line, 1), encoding="utf-8")
