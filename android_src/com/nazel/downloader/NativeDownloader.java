@@ -33,6 +33,8 @@ public final class NativeDownloader {
     // aria2's own floor: a split below this is not worth a connection.
     private static final long MIN_SEGMENT_BYTES = 8L << 20;
     private static final long CHECKPOINT_MS = 800L;
+    private static final long GROW_INTERVAL_MS = 2000L;
+    private static final double GROWTH_THRESHOLD = 1.10;
     private static final int TIMEOUT_MS = 20000;
     private static final int BUFFER_BYTES = 64 * 1024;
     private static final int ATTEMPTS = 3;
@@ -91,7 +93,9 @@ public final class NativeDownloader {
     /** One byte range of the file and how much of it is already on disk. */
     private static final class Segment {
         final long start;
-        final long end;
+        // Volatile: the grower carves a new range off the tail of a running
+        // segment, and the worker has to see the shorter end and stop there.
+        volatile long end;
         volatile long done;
         volatile String failure = "";
 
@@ -236,17 +240,9 @@ public final class NativeDownloader {
     }
 
     private void plan(boolean ranged) {
-        if (!ranged || total <= 2L * MIN_SEGMENT_BYTES) {
-            segments.add(new Segment(0L, total > 0L ? total - 1L : -1L, 0L));
-            return;
-        }
-        int count = (int) Math.min((long) MAX_SEGMENTS, Math.max(1L, total / MIN_SEGMENT_BYTES));
-        long step = total / count;
-        for (int index = 0; index < count; index++) {
-            long start = index * step;
-            long end = (index == count - 1) ? total - 1L : (start + step - 1L);
-            segments.add(new Segment(start, end, 0L));
-        }
+        // Start with one connection and let run() carve the rest while the link
+        // proves it can use them. A fixed split cannot know the link.
+        segments.add(new Segment(0L, (ranged && total > 0L) ? total - 1L : -1L, 0L));
     }
 
     private void preparePart() throws IOException {
@@ -267,26 +263,107 @@ public final class NativeDownloader {
     }
 
     private void run() throws InterruptedException {
-        List<Thread> threads = new ArrayList<Thread>();
+        final List<Thread> workers = new ArrayList<Thread>();
+        // A resumed transfer already has several ranges on disk: every one of
+        // them gets its worker back, not just the first.
         for (int index = 0; index < segments.size(); index++) {
-            final Segment segment = segments.get(index);
-            if (segment.complete()) {
-                continue;
+            if (!segments.get(index).complete()) {
+                startWorker(workers, segments.get(index), index);
             }
-            Thread worker = new Thread(new Runnable() {
-                public void run() {
-                    fetch(segment);
+        }
+        long lastSample = System.currentTimeMillis();
+        long lastBytes = downloaded.get();
+        double lastGain = 0.0;
+        boolean held = false;
+        while (true) {
+            if (cancelRequested || pauseRequested || !error.isEmpty()) {
+                break;
+            }
+            if (complete()) {
+                break;
+            }
+            Thread.sleep(GROW_INTERVAL_MS);
+            long now = System.currentTimeMillis();
+            long bytes = downloaded.get();
+            double elapsed = (now - lastSample) / 1000.0;
+            double throughput = elapsed > 0 ? (bytes - lastBytes) / elapsed : 0.0;
+            lastSample = now;
+            lastBytes = bytes;
+            if (ranged && !held && total > 0L && segments.size() < MAX_SEGMENTS
+                    && remaining() > MIN_SEGMENT_BYTES * segments.size()
+                    && (lastGain <= 0.0 || throughput > lastGain * GROWTH_THRESHOLD)) {
+                Segment carved = carveTail();
+                if (carved != null) {
+                    lastGain = throughput;
+                    startWorker(workers, carved, segments.size() - 1);
+                    log("segment " + segments.size() + " opened at "
+                            + Math.round(throughput / 1024.0) + " kB/s");
                 }
-            }, "nazel-segment-" + index);
-            worker.setDaemon(true);
-            threads.add(worker);
+            } else if (lastGain > 0.0 && throughput <= lastGain * GROWTH_THRESHOLD) {
+                // More connections did not buy more throughput: hold where we are.
+                held = true;
+            }
         }
-        for (Thread worker : threads) {
-            worker.start();
-        }
-        for (Thread worker : threads) {
+        for (Thread worker : workers) {
             worker.join();
         }
+    }
+
+    private void startWorker(List<Thread> workers, final Segment segment, int index) {
+        Thread worker = new Thread(new Runnable() {
+            public void run() {
+                fetch(segment);
+            }
+        }, "nazel-segment-" + index);
+        worker.setDaemon(true);
+        workers.add(worker);
+        worker.start();
+    }
+
+    /** Take the tail of the largest unfinished range, or null when none fits. */
+    private Segment carveTail() {
+        Segment biggest = null;
+        for (Segment segment : segments) {
+            if (segment.end < 0L || segment.complete()) {
+                continue;
+            }
+            long left = segment.end - (segment.start + segment.done) + 1L;
+            if (left >= 2L * MIN_SEGMENT_BYTES
+                    && (biggest == null || left > biggest.end - biggest.start)) {
+                biggest = segment;
+            }
+        }
+        if (biggest == null) {
+            return null;
+        }
+        long tail = Math.max(MIN_SEGMENT_BYTES,
+                             (biggest.end - (biggest.start + biggest.done) + 1L) / 2L);
+        long cut = biggest.end - tail;
+        if (cut < biggest.start + biggest.done) {
+            return null;
+        }
+        long oldEnd = biggest.end;
+        biggest.end = cut;
+        Segment carved = new Segment(cut + 1L, oldEnd, 0L);
+        segments.add(carved);
+        saveState();
+        return carved;
+    }
+
+    private long remaining() {
+        long left = 0L;
+        for (Segment segment : segments) {
+            if (segment.end < 0L) {
+                continue;
+            }
+            left += Math.max(0L, segment.end - (segment.start + segment.done) + 1L);
+        }
+        return left;
+    }
+
+    private static void log(String text) {
+        // Logcat, through the same tag the Python side uses.
+        android.util.Log.i("nazel", text);
     }
 
     private void fetch(Segment segment) {
@@ -334,6 +411,19 @@ public final class NativeDownloader {
                     if (cancelRequested || pauseRequested) {
                         saveState();
                         return;
+                    }
+                    if (segment.end >= 0L) {
+                        // The grower may have carved this range's tail away while
+                        // this request was in flight: never write past the end it
+                        // now has, or the two ranges overwrite each other.
+                        long room = segment.end - (segment.start + segment.done) + 1L;
+                        if (room <= 0L) {
+                            saveState();
+                            return;
+                        }
+                        if (read > room) {
+                            read = (int) room;
+                        }
                     }
                     file.write(buffer, 0, read);
                     segment.done += read;
