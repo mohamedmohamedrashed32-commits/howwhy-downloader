@@ -328,12 +328,13 @@ def is_transient_network_error(error):
         "errno -2", "errno -3",
         # A body that stopped short is a cut connection, not a bad link: the
         # job pauses with its .part instead of failing and losing the bytes.
-        "incomplete", "ناقص",
+        "incomplete",
         # The native downloader says it in Arabic, and its words are the only
         # thing the row gets: "the network cut the download", "the file did not
-        # come down whole". Without them a cut transfer counted as a bad link
-        # and the retry threw the bytes away.
-        "الشبكة", "قطعت التحميل", "مانزلش", "كامل",
+        # come down whole". Whole phrases, never a bare word: «كامل» on its own
+        # also sits in the muxer's "could not read a whole sample", which no
+        # retry can fix, and «ناقص» in the hint for a page that needs cookies.
+        "قطعت التحميل", "مانزلش كامل", "نزل ناقص",
         # Java's own wordings: the exception class with no sentence after it,
         # a connect that never opened (no word "connection" in it), a route
         # the phone does not have, and a server that timed out on purpose.

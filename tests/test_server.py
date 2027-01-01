@@ -261,6 +261,18 @@ class ServerTest(TempHomeTest):
             self.assertEqual(response.headers["Content-Range"],
                              "bytes 100-%d/%d" % (len(payload) - 1, len(payload)))
             self.assertEqual(response.read(), payload[100:])
+        # A player asking for the whole file gets one capped slice, with the
+        # true range, and can ask for the rest: the page's own socket stays free.
+        from unittest import mock
+        from nazel import server as server_module
+        with mock.patch.object(server_module, "MAX_STREAM_BYTES", 4096):
+            with self.open("/api/media?id=" + record["id"],
+                           headers={"Range": "bytes=0-999999999"}) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.headers["Content-Range"],
+                                 "bytes 0-4095/%d" % len(payload))
+                self.assertEqual(response.headers["Content-Length"], "4096")
+                self.assertEqual(response.read(), payload[:4096])
         self.assert_status(403, "/api/media?id=" + record["id"], cookie=False)
         self.assert_status(404, "/api/media?id=missing")
 
