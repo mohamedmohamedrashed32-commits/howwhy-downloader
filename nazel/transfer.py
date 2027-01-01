@@ -62,6 +62,16 @@ def detail(error):
     return chosen[:DETAIL_LIMIT]
 
 
+# What a phone with no signal actually says. Python's is "[Errno -2] Name or
+# service not known", Java's is "Unable to resolve host ...", and neither
+# contains the word "dns", so the plain tokens missed every real case.
+DNS_TOKENS = (
+    "name or service not known", "nodename nor servname", "getaddrinfo",
+    "name resolution", "no address associated", "unknown host",
+    "unable to resolve host", "errno -2", "errno -3",
+)
+
+
 def short(error):
     """Arabic explanation plus the real cause; the raw trace stays in nazel.log.
 
@@ -73,7 +83,9 @@ def short(error):
     hint = ""
     if "429" in raw or "confirm you're not a bot" in raw or "sign in" in raw or "login" in raw:
         hint = "YouTube رفض الطلب. افتح الإعدادات والصق كوكيز حديثة."
-    elif any(token in raw for token in ("timed out", "timeout", "connection", "network", "dns", "temporary failure")):
+    elif any(token in raw for token in DNS_TOKENS):
+        hint = "مفيش اتصال بالإنترنت. راجع الشبكة وحاول تاني."
+    elif any(token in raw for token in ("timed out", "timeout", "connection", "network", "temporary failure")):
         hint = "مشكلة في الاتصال بالإنترنت. راجع الشبكة وحاول تاني."
     elif "no space left" in raw or "enospc" in raw:
         hint = "مساحة الجهاز خلصت. امسح ملفات وحاول تاني."

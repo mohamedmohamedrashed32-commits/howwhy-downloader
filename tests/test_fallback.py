@@ -62,6 +62,29 @@ class SizeProbeTest(unittest.TestCase):
         self.assertEqual(probe.call_args[0][0], "https://cdn.example/v.mp4")
 
 
+class NetworkClassificationTest(unittest.TestCase):
+    """A phone with no signal is not a broken link."""
+
+    def test_a_dns_failure_pauses_instead_of_failing(self):
+        from nazel import queue
+        for text in ("[Errno -2] Name or service not known",
+                     "[Errno -3] Temporary failure in name resolution",
+                     "Unable to resolve host \"r1.googlevideo.com\": No address associated with hostname",
+                     "nodename nor servname provided, or not known"):
+            self.assertTrue(queue.is_transient_network_error(OSError(text)), text)
+
+    def test_the_row_says_it_in_arabic(self):
+        from nazel import transfer
+        line = transfer.short(OSError("[Errno -2] Name or service not known"))
+        self.assertIn("مفيش اتصال بالإنترنت", line)
+        self.assertIn("Name or service not known", line, "the real cause stays visible")
+
+    def test_a_bad_link_is_still_not_a_network_problem(self):
+        from nazel import queue
+        self.assertFalse(queue.is_transient_network_error(
+            OSError("Unsupported URL: https://example.com/page")))
+
+
 class TruncatedBodyTest(TempHomeTest):
     """A body that stops short is a failure, and its .part is what resumes."""
 
