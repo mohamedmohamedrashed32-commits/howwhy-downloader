@@ -82,11 +82,11 @@ class ServerTest(TempHomeTest):
                         "the page asked for state but the engine was not released")
 
     def test_warm_up_loads_the_engine_once_the_page_asked_for_state(self):
-        from nazel import app
+        from nazel import app, engine as engine_module
         loaded = []
         self.server.first_state.set()
         started = time.monotonic()
-        with mock.patch.object(app.engine, "preload", side_effect=lambda: loaded.append(True)):
+        with mock.patch.object(engine_module, "preload", side_effect=lambda: loaded.append(True)):
             app._warm_up(self.server)
         self.assertLess(time.monotonic() - started, 1.0, "warm-up waited although the page was up")
         self.assertEqual(loaded, [True], "warm-up did not load after the state request")
