@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from .logs import log
+from .transfer import probe_size
 
 USER_AGENT = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
@@ -85,13 +86,13 @@ def candidates(page):
 
 
 def head_size(url, timeout=TIMEOUT):
-    """Content-Length when the server offers one, so the row can show a size."""
-    try:
-        request = urllib.request.Request(url, headers=HEADERS, method="HEAD")
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return int(response.headers.get("Content-Length") or 0)
-    except Exception:
-        return 0
+    """The file's size, from a one-byte range request rather than HEAD.
+
+    HEAD is what this used to do, and plenty of media CDNs answer it with no
+    Content-Length, so the row said the size was unknown for a file whose size
+    the server would have given for one byte.
+    """
+    return probe_size(url, HEADERS, timeout)
 
 
 def search(url, timeout=TIMEOUT):

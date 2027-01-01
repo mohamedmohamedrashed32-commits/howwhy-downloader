@@ -91,4 +91,4 @@ def extract(url, opener=None):
         "protocol": "https",
     }]
     return {"id": str(post.get("id") or ""), "title": str(post.get("title") or ""),
-            "formats": formats}
+            "duration": int(video.get("duration") or 0), "formats": formats}

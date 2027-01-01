@@ -18,6 +18,50 @@ PAGE = """<html><head>
 </body></html>"""
 
 
+class SizeProbeTest(unittest.TestCase):
+    """A size the server will give for one byte, without downloading the file."""
+
+    def response(self, headers):
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def __init__(self):
+                self.headers = headers
+
+        return Reply()
+
+    def test_the_total_comes_from_content_range(self):
+        from nazel import transfer
+        reply = self.response({"Content-Range": "bytes 0-0/1234567"})
+        with mock.patch.object(transfer.urllib.request, "urlopen", return_value=reply) as opened:
+            self.assertEqual(transfer.probe_size("https://cdn.example/v.mp4"), 1234567)
+        request = opened.call_args[0][0]
+        self.assertEqual(request.get_header("Range"), "bytes=0-0")
+        self.assertEqual(request.get_method(), "GET", "HEAD is what did not work before")
+
+    def test_a_server_that_ignores_the_range_still_answers(self):
+        from nazel import transfer
+        reply = self.response({"Content-Length": "9000"})
+        with mock.patch.object(transfer.urllib.request, "urlopen", return_value=reply):
+            self.assertEqual(transfer.probe_size("https://cdn.example/v.mp4"), 9000)
+
+    def test_a_server_that_says_nothing_gives_zero(self):
+        from nazel import transfer
+        with mock.patch.object(transfer.urllib.request, "urlopen",
+                               side_effect=OSError("no route")):
+            self.assertEqual(transfer.probe_size("https://cdn.example/v.mp4"), 0)
+
+    def test_the_fallback_asks_for_a_range_not_a_head(self):
+        from nazel import fallback
+        with mock.patch.object(fallback, "probe_size", return_value=4242) as probe:
+            self.assertEqual(fallback.head_size("https://cdn.example/v.mp4"), 4242)
+        self.assertEqual(probe.call_args[0][0], "https://cdn.example/v.mp4")
+
+
 class SearchTest(unittest.TestCase):
     def test_search_reads_the_video_the_page_advertises(self):
         with mock.patch.object(fallback, "fetch_page", return_value=PAGE):
@@ -28,6 +72,15 @@ class SearchTest(unittest.TestCase):
                           "https://cdn.example/clip.webm"])
         self.assertEqual([f["ext"] for f in info["formats"]], ["mp4", "webm"])
         self.assertTrue(all(f["format_id"].startswith("direct-") for f in info["formats"]))
+
+    def test_a_playlist_candidate_is_not_offered_as_a_video(self):
+        page = PAGE.replace('<video src="https://cdn.example/clip.webm"></video>',
+                            '<video src="https://cdn.example/master.m3u8"></video>')
+        with mock.patch.object(fallback, "fetch_page", return_value=page), \
+                mock.patch.object(fallback, "probe_size", return_value=0):
+            info = fallback.search("https://example.com/post")
+        self.assertEqual([f["url"] for f in info["formats"]],
+                         ["https://cdn.example/clip.mp4?token=a&b=1"])
 
     def test_format_ids_are_stable_so_a_resume_finds_the_same_file(self):
         with mock.patch.object(fallback, "fetch_page", return_value=PAGE):

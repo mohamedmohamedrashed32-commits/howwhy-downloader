@@ -5,7 +5,10 @@ no state, so it can be read and tested on its own. The engine calls into it.
 """
 import logging
 import re
+import urllib.request
 from pathlib import Path
+
+from .logs import log
 
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
 
@@ -20,6 +23,31 @@ class CancelRequested(Exception):
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 DETAIL_LIMIT = 170
+
+
+SIZE_TIMEOUT = 4
+CONTENT_RANGE = re.compile(r"/(\d+)\s*$")
+
+
+def probe_size(url, headers=None, timeout=SIZE_TIMEOUT):
+    """The file's size from the server, or 0 when it will not say.
+
+    A one-byte Range request, because plenty of media CDNs answer HEAD with no
+    Content-Length at all and would leave the row saying the size is unknown.
+    """
+    if not url:
+        return 0
+    request = urllib.request.Request(str(url), headers=dict(headers or {}))
+    request.add_header("Range", "bytes=0-0")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            match = CONTENT_RANGE.search(response.headers.get("Content-Range") or "")
+            if match:
+                return int(match.group(1))
+            return int(response.headers.get("Content-Length") or 0)
+    except Exception as error:
+        log("size probe failed: %s" % (detail(error)[:120],))
+        return 0
 
 
 def detail(error):

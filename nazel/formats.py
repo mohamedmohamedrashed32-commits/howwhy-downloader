@@ -126,7 +126,8 @@ def _classify(fmt, merge_audio, duration=0):
                 or not (vcodec or "").lower().startswith(H264)):
             return None, "video-only with nothing to join it to"
         label = "%dp  فيديو" % height if height else "فيديو"
-        total = size + size_of(merge_audio) if size else 0
+        audio_size = size_of(merge_audio) or estimate_size(merge_audio, duration)
+        total = size + audio_size if size else 0
         return _row(fmt, "merge", label, total, str(merge_audio["format_id"])), True
 
     if not unknown and not acodec:

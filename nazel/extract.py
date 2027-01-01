@@ -8,10 +8,12 @@ import yt_dlp
 
 from . import cookies, formats, muxer, sites
 from .logs import MediaLogger, log, log_exception
+from .transfer import probe_size
 
 media_log = MediaLogger()
 
 _RUNTIME_LOGGED = [False]
+MAX_SIZE_PROBES = 6
 
 
 def js_runtime():
@@ -56,6 +58,34 @@ def options(engine, url, **extra):
     opts.update(sites.ydl_options(url))
     opts.update(extra)
     return opts
+
+
+def fill_sizes(engine, rows):
+    """Ask the server for the size of a row that has none.
+
+    A row with no size tells the user nothing before a download that may take
+    minutes, and the page rarely says. One byte per row answers it; the budget
+    keeps a slow host from holding up the whole scan.
+    """
+    probed = 0
+    for row in rows:
+        if row.get("size") or probed >= MAX_SIZE_PROBES:
+            continue
+        size = 0
+        for key in ("id", "audio_id"):
+            format_id = str(row.get(key) or "")
+            if not format_id:
+                continue
+            stream = engine._plain.get(format_id) or engine._direct.get(format_id)
+            if not stream or not stream.get("url"):
+                continue
+            probed += 1
+            size += probe_size(stream.get("url"), stream.get("headers"))
+        if size:
+            row["size"] = size
+            row["meta"] = "%s  ·  %s" % ((row.get("ext") or "").upper(),
+                                         formats.human_size(size))
+    return rows
 
 
 def page(engine, url):
@@ -112,7 +142,8 @@ def page(engine, url):
         "duration": int(info.get("duration") or quick.get("duration") or 0),
         "formats": merged,
     }
-    return result, formats.build_rows(merged, muxer.available(), result["duration"])
+    rows = formats.build_rows(merged, muxer.available(), result["duration"])
+    return result, fill_sizes(engine, rows)
 
 
 def fallback(engine, url):

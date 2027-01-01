@@ -94,7 +94,7 @@ def extract(url, opener=None):
     formats = formats_from_html(html)
     if not formats:
         return None
-    title = ""
+    title, duration = "", 0
     match = DATA_BLOCK.search(html)
     if match:
         try:
@@ -104,4 +104,5 @@ def extract(url, opener=None):
         item = _walk(data, ("itemInfo",)) or {}
         info = (item.get("itemInfo") or {}).get("itemStruct") or {}
         title = " ".join(str(info.get("desc") or "").split())[:120]
-    return {"id": "", "title": title, "formats": formats}
+        duration = int(((info.get("video") or {}).get("duration")) or 0)
+    return {"id": "", "title": title, "duration": duration, "formats": formats}
