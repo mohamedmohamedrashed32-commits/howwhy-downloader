@@ -622,6 +622,23 @@ button, input, select, textarea { font-family: inherit; }
     color: #63636b;
     line-height: 1.5;
   }
+  /* The report itself, when sharing it fails: readable, copyable, and the only
+     copy that can be read without leaving the phone. */
+  .nz-log {
+    margin: 9px 0 0;
+    max-height: 42vh;
+    overflow: auto;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.08);
+    background: rgba(0,0,0,.35);
+    color: #d4d4d8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 9.4px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
   .nz-settings-group { display: flex; flex-direction: column; gap: 10px; }
   .nz-about {
     display: flex;
@@ -1164,7 +1181,9 @@ button, input, select, textarea { font-family: inherit; }
       </div>
       <div class="nz-btn-row">
         <button class="nz-btn-full" id="log-share">مشاركة السجل</button>
+        <button class="nz-btn-full" id="log-copy" hidden>نسخ السجل</button>
       </div>
+      <pre class="nz-log" id="log-report" dir="ltr" hidden></pre>
       <p class="nz-hint" id="log-feedback" aria-live="polite"></p>
       <p class="nz-hint">بيكتب كل خطوة وكل خطأ في ملف صغير. ابعته في ضغطة لو حصلت مشكلة.</p>
     </div>

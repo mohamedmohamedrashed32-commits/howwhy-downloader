@@ -22,12 +22,6 @@ def available():
     return bool(config.IS_ANDROID)
 
 
-def _autoclass(name):
-    from jnius import autoclass
-
-    return autoclass(name)
-
-
 def download(url, target, headers=None, progress=None, control=None, state_path=None):
     """Download `url` into `target` with the native transfer.
 
@@ -35,9 +29,9 @@ def download(url, target, headers=None, progress=None, control=None, state_path=
     {"pause": bool, "cancel": bool} dict the queue already uses.
     """
     try:
-        # Resolve the class on the calling thread: a worker thread can be
-        # attached to the JVM with a loader that cannot see app classes.
-        job = _autoclass("com.nazel.downloader.NativeDownloader")()
+        # Through the app's own loader, because this runs on a queue worker and
+        # JNI's plain FindClass cannot see classes.dex from there.
+        job = android.app_instance("com.nazel.downloader.NativeDownloader")
     except Exception as error:
         log_exception("native downloader class unavailable", error)
         raise OSError("%s: %s" % (type(error).__name__, error))

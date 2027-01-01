@@ -64,7 +64,7 @@ class FakeJob:
 
 class NativeTest(TempHomeTest):
     def install(self, job):
-        return mock.patch.object(native, "_autoclass", return_value=lambda: job)
+        return mock.patch.object(native.android, "app_instance", return_value=job)
 
     def target(self, name="out.mp4"):
         folder = self.home / "dl"
@@ -123,18 +123,21 @@ class NativeTest(TempHomeTest):
                 native.download("https://cdn/x.mp4", self.target(), control=control)
         self.assertIn(("cancel",), job.calls)
 
-    def test_the_class_is_resolved_before_the_worker_starts(self):
+    def test_the_class_comes_from_the_app_loader_on_the_calling_thread(self):
+        # The phone's own failure: a plain autoclass here cannot see classes.dex.
         seen = {}
 
         def failing(name):
+            seen["name"] = name
             seen["thread"] = threading.current_thread().name
             raise RuntimeError("ClassNotFoundException: com.nazel.downloader.NativeDownloader")
 
-        with mock.patch.object(native, "_autoclass", side_effect=failing):
+        with mock.patch.object(native.android, "app_instance", side_effect=failing):
             with self.assertRaises(OSError) as caught:
                 native.download("https://cdn/x.mp4", self.target())
-        self.assertIn("ClassNotFoundException", str(caught.exception))
+        self.assertEqual(seen["name"], "com.nazel.downloader.NativeDownloader")
         self.assertEqual(seen["thread"], threading.current_thread().name)
+        self.assertIn("ClassNotFoundException", str(caught.exception))
 
     def test_the_worker_detaches_from_the_jvm_before_it_exits(self):
         job = FakeJob(written=1000, total=1000, work_seconds=0.2)

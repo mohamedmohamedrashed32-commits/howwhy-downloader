@@ -16,6 +16,18 @@ from . import config, cookies, downloads, android, media, settings
 from .logs import log, log_exception
 
 MAX_BODY = 1024 * 1024
+
+
+def _reason(error):
+    """The class of a failure, for the one line the page shows.
+
+    A Java class name here is the point: it names the step that broke without
+    asking the user to read a stack trace.
+    """
+    lines = str(error).strip().splitlines()
+    head = lines[0] if lines else ""
+    head = head.replace("JVM exception occurred: ", "").strip()
+    return head[:120] or type(error).__name__
 TEXT = "text/plain; charset=utf-8"
 FONT = "font/ttf"
 # an allow-list: a request path is never turned into a file path
@@ -219,21 +231,35 @@ class Handler(BaseHTTPRequestHandler):
                                    "error": "مقدرتش أفتح الملف بأي مشغل."})
 
     def export_logs(self):
-        """Write the diagnostic report and hand it to the Android share sheet."""
+        """Write the diagnostic report and hand it to the Android share sheet.
+
+        The report text always comes back in the response, sharing or not, so the
+        page can put it on screen. A diagnostic whose only copy sits in a file on
+        the phone cannot diagnose the phone: the first export failure we shipped
+        was invisible for exactly that reason.
+        """
+        report = ""
         try:
             from . import logs as logbook
             bundle = logbook.export_bundle(getattr(self.server, "engine", None))
+            report = bundle.read_text(encoding="utf-8", errors="replace")
             if not config.IS_ANDROID:
                 log("log export: wrote %s" % bundle)
                 return self._json({"shared": False, "path": str(bundle),
+                                   "report": report,
                                    "error": "المشاركة متاحة على أندرويد فقط"})
-            saved = android.save_to_downloads(bundle, kind="log")
-            android.share_content_uri(saved.get("uri", ""), saved.get("mime") or "text/plain")
+            # On the main thread: the share sheet belongs there, and a class
+            # lookup from this HTTP thread is the one that cannot see the app.
+            saved = android.run_on_main(
+                lambda: android.save_to_downloads(bundle, kind="log"))
+            android.run_on_main(lambda: android.share_content_uri(
+                saved.get("uri", ""), saved.get("mime") or "text/plain"))
             log("log export: shared %s" % saved.get("display_name"))
             return self._json({"shared": True, "name": saved.get("display_name", "")})
         except Exception as error:
             log_exception("log export failed", error)
-            return self._json({"shared": False, "error": "مقدرتش أجهز ملف السجل."})
+            return self._json({"shared": False, "report": report,
+                               "error": "مشاركة السجل فشلت (%s)." % _reason(error)})
 
     def _stream_media(self, download_id):
         """Range-aware stream of one published file for the page's player."""
@@ -349,10 +375,12 @@ class Handler(BaseHTTPRequestHandler):
                     if android.content_uri_exists(record.get("uri", "")) is False:
                         raise OSError("الملف اتمسح من خارج التطبيق")
                     try:
-                        android.open_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
+                        android.run_on_main(lambda: android.open_content_uri(
+                            record.get("uri", ""), record.get("mime", "*/*")))
                     except Exception as open_error:
                         if android.is_activity_not_found(open_error):
-                            android.share_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
+                            android.run_on_main(lambda: android.share_content_uri(
+                                record.get("uri", ""), record.get("mime", "*/*")))
                             return self._json({"opened": False, "shared": True,
                                                "error": "مفيش مشغل مناسب؛ فتحت قائمة المشاركة"})
                         raise
@@ -377,9 +405,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"shared": False, "error": "الملف مش موجود في السجل"})
             try:
                 if config.IS_ANDROID:
-                    if android.content_uri_exists(record.get("uri", "")) is False:
+                    if android.run_on_main(
+                            lambda: android.content_uri_exists(record.get("uri", ""))) is False:
                         raise OSError("الملف اتمسح من خارج التطبيق")
-                    android.share_content_uri(record.get("uri", ""), record.get("mime", "*/*"))
+                    android.run_on_main(lambda: android.share_content_uri(
+                        record.get("uri", ""), record.get("mime", "*/*")))
                 else:
                     return self._json({"shared": False, "error": "المشاركة متاحة على أندرويد فقط"})
                 log("downloads share: no exception")
@@ -397,8 +427,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"deleted": True, "kept_file": True})
             try:
                 if config.IS_ANDROID:
-                    if android.content_uri_exists(record.get("uri", "")) is not False:
-                        android.delete_content_uri(record.get("uri", ""))
+                    if android.run_on_main(
+                            lambda: android.content_uri_exists(record.get("uri", ""))) is not False:
+                        android.run_on_main(
+                            lambda: android.delete_content_uri(record.get("uri", "")))
                 else:
                     from pathlib import Path
                     target = Path(record.get("path", ""))

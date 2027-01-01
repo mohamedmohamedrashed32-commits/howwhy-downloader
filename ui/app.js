@@ -602,13 +602,41 @@
       $('download-folder').value = data.download_folder || 'Nazel';
     }).catch(function () { setText($('settings-feedback'), 'تعذر قراءة الإعدادات.'); });
   }
+  function showReport(text) {
+    if (!text) { return false; }
+    $('log-report').textContent = text;
+    $('log-report').hidden = false;
+    $('log-copy').hidden = false;
+    return true;
+  }
+
   $('log-share').addEventListener('click', function () {
     setText($('log-feedback'), 'بنجهّز الملف...');
     post('/api/logs').then(function (data) {
+      var shown = showReport(data.report);
       setText($('log-feedback'), data.shared
         ? 'الملف جاهز: اختار التطبيق اللي هتبعته بيه.'
-        : (data.error || 'مقدرتش أجهز الملف.'));
+        : (shown ? (data.error || 'مقدرتش أشارك الملف.') + ' السجل تحت، انسخه أو صوّره.'
+                 : (data.error || 'مقدرتش أجهز الملف.')));
     }).catch(function () { setText($('log-feedback'), 'مقدرتش أجهز الملف.'); });
+  });
+
+  $('log-copy').addEventListener('click', function () {
+    var text = $('log-report').textContent || '';
+    function done(ok) {
+      setText($('log-feedback'), ok ? 'اتنسخ السجل.' : 'اختار النص وانسخه بإيدك.');
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); },
+                                              function () { done(false); });
+      return;
+    }
+    var range = document.createRange();
+    range.selectNodeContents($('log-report'));
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    done(false);
   });
 
   $('settings-save').addEventListener('click', function () {

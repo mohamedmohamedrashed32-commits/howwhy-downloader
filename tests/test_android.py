@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -34,7 +36,7 @@ class AndroidTest(TempHomeTest):
         patcher = mock.patch.dict(sys.modules, {"jnius": fake.module})
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in ("_activity_class", "_context", "_service"):
+        for name in ("_activity_class", "_context", "_service", "_loader", "_main_thread"):
             reset = mock.patch.object(android, name, None)
             reset.start()
             self.addCleanup(reset.stop)
@@ -51,6 +53,52 @@ class AndroidTest(TempHomeTest):
         fake = self.java()
         android.show_error("Traceback <boom>")
         self.assertTrue(fake.activity.loadUrl.call_args[0][0].startswith("data:text/html"))
+
+    def test_an_app_class_is_resolved_through_the_app_loader(self):
+        # The phone's ClassNotFoundException: a plain lookup cannot see
+        # classes.dex from a worker thread, the app's own loader can.
+        fake = self.java()
+        Class = fake.get("java.lang.Class")
+        instance = android.app_instance("com.nazel.downloader.NativeDownloader")
+        Class.forName.assert_called_once_with(
+            "com.nazel.downloader.NativeDownloader", True, android._loader)
+        self.assertIs(instance, Class.forName.return_value.newInstance.return_value)
+
+    def test_a_call_from_a_worker_thread_runs_on_the_main_thread(self):
+        self.java()
+        main_thread = threading.get_ident()
+        answer = {}
+
+        def worker():
+            answer["value"] = android.run_on_main(lambda: threading.get_ident())
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while thread.is_alive() and time.monotonic() < deadline:
+            android.pump_main()
+            time.sleep(0.005)
+        thread.join(1)
+        self.assertEqual(answer.get("value"), main_thread)
+
+    def test_a_failure_on_the_main_thread_comes_back_to_the_caller(self):
+        self.java()
+        answer = {}
+
+        def worker():
+            try:
+                android.run_on_main(lambda: (_ for _ in ()).throw(OSError("no share sheet")))
+            except OSError as error:
+                answer["error"] = str(error)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while thread.is_alive() and time.monotonic() < deadline:
+            android.pump_main()
+            time.sleep(0.005)
+        thread.join(1)
+        self.assertEqual(answer.get("error"), "no share sheet")
 
     def test_service_can_save_without_an_activity(self):
         # regression: the service used mActivity, which is null in its process

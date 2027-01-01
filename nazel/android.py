@@ -1,11 +1,17 @@
 """Every call into Java lives here (the muxer aside).
 
-pyjnius can only find the app's own classes (org.kivy.*, our service) from the
-main Python thread. init() is called there once and keeps what worker threads
-need later; framework classes (android.*) can be loaded from any thread.
+Class lookup is the rule that shapes this file. pyjnius asks JNI for a class by
+name, and JNI answers from the class loader of the thread doing the asking: a
+thread Python started is attached with the system loader, which cannot see the
+app's own classes (classes.dex), so `com.nazel.downloader.*` and `org.kivy.*`
+fail there with ClassNotFoundException. init() runs on the main thread and keeps
+the app's own loader; app_instance() resolves app classes through it from any
+thread. Anything that also has to run on the main thread for Android's sake
+(startActivity, the share sheet) goes through run_on_main().
 """
 import mimetypes
 import os
+import queue as _queue
 import shutil
 import threading
 from urllib.parse import quote
@@ -25,6 +31,9 @@ MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
 _activity_class = None
 _context = None
 _service = None
+_loader = None
+_main_thread = None
+_main_calls = _queue.Queue()
 _wake_lock = None
 _wake_lock_refs = 0
 _wake_lock_guard = threading.RLock()
@@ -38,12 +47,67 @@ def _autoclass(name):
 
 def init():
     """Call once, on the main Python thread, in the activity and the service."""
-    global _activity_class, _context, _service
+    global _activity_class, _context, _service, _loader, _main_thread
+    _main_thread = threading.get_ident()
     _activity_class = _autoclass("org.kivy.android.PythonActivity")
     _service = _autoclass("org.kivy.android.PythonService").mService
     _context = _service or _activity_class.mActivity
     if _context is None:
         raise RuntimeError("no Android context in this process")
+    # The only place the app's own loader can be had: this thread was started by
+    # the app, so its lookup already sees classes.dex.
+    _loader = _context.getClassLoader()
+
+
+def app_instance(name):
+    """A new instance of an app-owned Java class, from any thread.
+
+    `autoclass` would fail here on a worker thread (see the module docstring).
+    Asking the app's loader for the class works everywhere, and the instance it
+    returns reflects like any other, so its methods are called normally.
+    """
+    if _loader is None:
+        raise RuntimeError("android.init() has not run")
+    Class = _autoclass("java.lang.Class")
+    return Class.forName(str(name), True, _loader).newInstance()
+
+
+def run_on_main(call, timeout=15.0):
+    """Run a Java call on the main thread and return what it returns.
+
+    The page's buttons arrive on an HTTP thread. The share sheet and
+    startActivity belong on the main thread, and a class lookup there is the one
+    that cannot go wrong, so every user-facing Java action comes through here.
+    """
+    if _main_thread == threading.get_ident() or _main_thread is None:
+        return call()
+    done = threading.Event()
+    box = {}
+
+    def invoke():
+        try:
+            box["value"] = call()
+        except BaseException as error:  # handed back to the calling thread
+            box["error"] = error
+        finally:
+            done.set()
+
+    _main_calls.put(invoke)
+    if not done.wait(timeout):
+        raise OSError("main thread did not answer in %.0fs" % timeout)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def pump_main():
+    """Run the calls waiting for the main thread. Called by the main loop."""
+    while True:
+        try:
+            call = _main_calls.get_nowait()
+        except _queue.Empty:
+            return
+        call()
 
 
 def detach_thread():

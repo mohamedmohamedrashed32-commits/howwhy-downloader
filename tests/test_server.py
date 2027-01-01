@@ -127,6 +127,20 @@ class ServerTest(TempHomeTest):
         self.assertIn("Nazel 2.4.0", text)
         self.assertIn("log:", text)
 
+    def test_the_log_export_returns_the_report_when_sharing_fails(self):
+        # The failure we shipped was invisible: the report stayed in a file on
+        # the phone. The text has to come back with the error.
+        from nazel import android, config
+        with mock.patch.object(config, "IS_ANDROID", True), \
+                mock.patch.object(android, "save_to_downloads",
+                                  side_effect=RuntimeError(
+                                      "ClassNotFoundException: android.content.ContentValues")):
+            result = self.post("/api/logs", {})
+        self.assertFalse(result["shared"])
+        self.assertIn("ClassNotFoundException", result["error"])
+        self.assertIn("Nazel 2.4.0", result["report"])
+        self.assertIn("log:", result["report"])
+
     def test_settings_offer_the_log_share_button(self):
         page = self.open("/").read().decode()
         self.assertIn('id="log-share"', page)

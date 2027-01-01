@@ -109,9 +109,10 @@ def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
 
 
 def _sleep_forever(running=None):
-    """Keep the process alive; the service owns the persistent server."""
+    """Keep the process alive and answer the calls waiting for the main thread."""
     while True:
-        time.sleep(3600)
+        android.pump_main()
+        time.sleep(0.02)
 
 
 def run_service():
