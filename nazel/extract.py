@@ -61,41 +61,59 @@ def options(engine, url, **extra):
 def page(engine, url):
     """The site's info dict and the page's two lists.
 
-    A site module that knows how to read the page itself answers first; only
-    what it declines, or fails at, reaches yt-dlp.
+    A site module that knows how to read the page answers first, but its answer
+    no longer ends the scan: a module that finds one link used to hide every
+    format yt-dlp could see on the same page. Both sets are merged, and a
+    yt-dlp failure is written down instead of being swallowed, because it is
+    usually the reason a list looks thin.
     """
-    quick = sites.extract(url)
-    if quick and quick.get("formats"):
-        info = {"id": quick.get("id") or "", "title": quick.get("title") or "",
-                "duration": int(quick.get("duration") or 0),
-                "formats": quick["formats"]}
-        for fmt in quick["formats"]:
-            if fmt.get("url") and formats.direct(fmt):
-                engine._plain[str(fmt["format_id"])] = {
-                    "url": fmt["url"], "headers": fmt.get("http_headers") or {},
-                    "id": info["id"], "ext": fmt.get("ext") or "mp4",
-                    "via": "native"}
-        duration = int(info.get("duration") or 0)
-        log("site module handled %s" % url)
-        return info, formats.build_rows(info["formats"], muxer.available(), duration)
-    import yt_dlp
-    with yt_dlp.YoutubeDL(options(engine, url, skip_download=True)) as ydl:
-        info = ydl.extract_info(url, download=False)
-    entries = info.get("entries")
-    if entries is not None:
-        info = next((e for e in entries if e), {})
-    found = info.get("formats") or ([info] if info.get("url") else [])
-    for fmt in found:
-        if not fmt.get("format_id") or not fmt.get("url"):
+    quick = sites.extract(url) or {}
+    module_formats = [f for f in (quick.get("formats") or []) if f.get("format_id")]
+    info, failed = None, None
+    try:
+        import yt_dlp
+        with yt_dlp.YoutubeDL(options(engine, url, skip_download=True)) as ydl:
+            info = ydl.extract_info(url, download=False)
+        entries = (info or {}).get("entries")
+        if entries is not None:
+            info = next((e for e in entries if e), {})
+    except Exception as error:  # a module result may still be enough
+        failed = error
+        log("yt-dlp scan failed for %s: %r" % (url, error))
+    info = info or {}
+    found = list(info.get("formats") or ([info] if info.get("url") else []))
+
+    merged, seen = [], set()
+    for fmt in module_formats + found:
+        if not fmt.get("format_id"):
             continue
-        if not formats.direct(fmt):
+        key = str(fmt.get("url") or "")
+        if key and key in seen:
             continue
-        engine._plain[str(fmt["format_id"])] = {
-            "url": fmt["url"], "headers": fmt.get("http_headers") or {},
-            "id": info.get("id") or "", "ext": fmt.get("ext") or "mp4",
-            "via": "native"}
-    duration = int(info.get("duration") or 0)
-    return info, formats.build_rows(found, muxer.available(), duration)
+        if key:
+            seen.add(key)
+        merged.append(fmt)
+        if key and formats.direct(fmt):
+            engine._plain[str(fmt["format_id"])] = {
+                "url": fmt["url"], "headers": fmt.get("http_headers") or {},
+                "id": info.get("id") or quick.get("id") or "",
+                "ext": fmt.get("ext") or "mp4", "via": "native"}
+
+    if not merged:
+        if failed is not None:
+            raise failed
+        raise OSError("مفيش جودات اتلاقت للرابط ده")
+    if module_formats:
+        log("site module answered %s with %d format(s); %d in total"
+            % (url, len(module_formats), len(merged)))
+    result = {
+        "id": info.get("id") or quick.get("id") or "",
+        "title": info.get("title") or quick.get("title") or "",
+        "duration": int(info.get("duration") or quick.get("duration") or 0),
+        "formats": merged,
+    }
+    return result, formats.build_rows(merged, muxer.available(), result["duration"])
+
 
 def fallback(engine, url):
     """Second extraction path; the module is imported only when it is used."""

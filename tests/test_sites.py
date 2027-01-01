@@ -94,6 +94,48 @@ class NoYtDlpTest(TempHomeTest):
             self.assertEqual(subject.state.find_row("reddit-720p")["state"], "done")
 
 
+class ModuleAndYtDlpTest(TempHomeTest):
+    """A module's answer adds to the page, it does not replace yt-dlp's."""
+
+    def engine(self):
+        subject = engine.Engine(State())
+        subject._extract_lock = mock.MagicMock()
+        return subject
+
+    def test_the_module_and_yt_dlp_both_reach_the_page(self):
+        from tests.support import FakeYtDlp
+        from nazel import extract
+        subject = self.engine()
+        quick = {"id": "abc123", "title": "A clip", "duration": 12, "formats": [
+            {"format_id": "reddit-720p", "ext": "mp4", "protocol": "https",
+             "url": "https://v.redd.it/abc123/DASH_720.mp4", "vcodec": "avc1.4d401f",
+             "acodec": "mp4a.40.2", "height": 720, "filesize": 5242880}]}
+        fake = FakeYtDlp({"id": "abc123", "title": "A clip", "duration": 12, "formats": [
+            {"format_id": "1080", "ext": "mp4", "protocol": "https",
+             "url": "https://v.redd.it/abc123/DASH_1080.mp4", "vcodec": "avc1.640028",
+             "acodec": "mp4a.40.2", "height": 1080, "filesize": 9000000}]}).install(self)
+        with mock.patch.object(sites, "extract", return_value=quick):
+            info, rows = extract.page(subject, URL)
+        self.assertEqual([r["id"] for r in rows], ["1080", "reddit-720p"])
+        self.assertIn("reddit-720p", subject._plain, "the module's plain file is still usable")
+        self.assertIn("1080", subject._plain)
+
+    def test_a_yt_dlp_failure_keeps_the_module_rows_and_says_so(self):
+        from tests.support import FakeYtDlp
+        from nazel import extract
+        subject = self.engine()
+        quick = {"id": "abc123", "title": "A clip", "duration": 12, "formats": [
+            {"format_id": "reddit-720p", "ext": "mp4", "protocol": "https",
+             "url": "https://v.redd.it/abc123/DASH_720.mp4", "vcodec": "avc1.4d401f",
+             "acodec": "mp4a.40.2", "height": 720, "filesize": 5242880}]}
+        FakeYtDlp(error="HTTP Error 403").install(self)
+        with mock.patch.object(sites, "extract", return_value=quick), \
+                mock.patch.object(extract, "log") as written:
+            info, rows = extract.page(subject, URL)
+        self.assertEqual([r["id"] for r in rows], ["reddit-720p"])
+        self.assertTrue(any("yt-dlp scan failed" in str(call) for call in written.call_args_list))
+
+
 class JsRuntimeTest(unittest.TestCase):
     """The JS runtime is optional; nothing on the YouTube path may depend on it."""
 
