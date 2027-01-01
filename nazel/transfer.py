@@ -85,6 +85,7 @@ def retryable(error):
     message = str(error).lower()
     return any(token in message for token in (
         "http error 403", "http error 404", "http error 416", "http error 429",
+        "http 403", "http 404", "http 416", "http 429",
         "incompleteread", "connection reset", "connection aborted",
         "remote end closed", "timed out", "timeout", "unable to download",
         "incomplete read", "eof occurred", "broken pipe",
@@ -97,9 +98,11 @@ def expired_url(error):
     # Anchored on purpose: the raw exception text often contains the URL, so a
     # bare "403" would match a video id or a query string and turn an ordinary
     # retry into a full re-extraction.
+    # Java's HttpURLConnection says "HTTP 403", yt-dlp says "HTTP Error 403":
+    # both mean the media URL itself was refused, and both are checked.
     return any(token in text for token in
-               ("http error 403", "http error 410", "403:", "410:",
-                "forbidden", "unavailable for legal reasons"))
+               ("http error 403", "http error 410", "http 403", "http 410",
+                "403:", "410:", "forbidden", "unavailable for legal reasons"))
 
 
 def sniff_container(head):

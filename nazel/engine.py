@@ -66,7 +66,7 @@ class Engine:
             store=self.job_store, state=self.state, lock=self._lock,
             pending=self._queue, active=self._active, controls=self._controls,
             start_job=self._start_worker, aggregate=self._aggregate_from_active,
-            scanning=lambda: self._scan_running, fetch=self.fetch,
+            scanning=lambda: self._scan_running, fetch=self._fetch,
             merge_lock=self._merge_lock, notify=self.sync_notifications)
 
         self._scan_running = False

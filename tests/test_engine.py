@@ -119,6 +119,18 @@ class EngineTest(TempHomeTest):
         self.assertIn("speed", job)
         self.assertNotIn("دمج", state.status)
 
+    def test_the_queue_runs_the_transfer_with_its_repair_step(self):
+        # Regression: the queue was handed Engine.fetch, so the retry and the
+        # expired-URL refresh had no caller outside the tests.
+        self.make()
+        self.assertEqual(self.engine.runner.fetch, self.engine._fetch)
+
+    def test_java_403_is_an_expired_url_not_an_ordinary_failure(self):
+        from nazel import transfer
+        self.assertTrue(transfer.expired_url(OSError("HTTP 403 for https://cdn/x")))
+        self.assertTrue(transfer.expired_url(OSError("HTTP 410")))
+        self.assertFalse(transfer.expired_url(OSError("connection reset")))
+
     def test_a_network_drop_pauses_the_job_and_keeps_its_partial(self):
         state = self.scanned()
         self.ytdlp.error = "network down"
