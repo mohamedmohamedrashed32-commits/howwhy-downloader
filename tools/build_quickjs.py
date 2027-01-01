@@ -86,9 +86,10 @@ def main():
             return 0
 
         print("quickjs: compiling qjs for arm64-v8a")
+        # Android's libc carries pthreads and dlopen since API 21, so the NDK
+        # has no -lpthread or -ldl to link against; only libm is separate.
         command = [str(cc)] + defines + ["-o", str(build / "qjs"),
-                   str(source / "qjs.c")] + common + [str(repl),
-                   "-lm", "-lpthread", "-ldl"]
+                   str(source / "qjs.c")] + common + [str(repl), "-lm"]
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0:
             print("quickjs: compile failed, skipping\n%s" % result.stderr[-1500:])
