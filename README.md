@@ -4,7 +4,7 @@ An Android app that downloads video and audio from YouTube and the other sites
 yt-dlp supports. Two lists, one for video that plays with sound, one for audio
 on its own, and each row downloads by itself with its own progress.
 
-- Version: 2.4.0 (versionCode 2004000; see `buildozer.spec`), portrait and landscape
+- Version: 2.4.0 (versionCode 2005000; see `buildozer.spec`), portrait and landscape
 - Minimum Android: 11 (API 30), target 34
 - Signed with the debug key pinned in `keystore/`; package id changes install as a separate app
 - License: MIT
@@ -26,7 +26,7 @@ and shows two lists:
 Tap a row and it downloads. The row shows its own percentage while it runs,
 then "تم" (done) or "تاني" (retry). Finished files go to `Download/Nazel/Video/` or `Download/Nazel/Audio/`. The in-app
 downloads list keeps the published file name, size and MediaStore URI, and can
-open or delete a saved file. Downloads run in the foreground service, with a FIFO queue (up to two active jobs), per-row progress, pause/resume, and cancellation. A paused job keeps its partial files in the app-private jobs directory until resumed or cancelled.
+open or delete a saved file. Downloads run in the foreground service, with a FIFO queue (one to four active jobs, two by default), per-row progress, pause/resume, and cancellation. A paused job keeps its partial files in the app-private jobs directory until resumed or cancelled.
 
 Private or bot-checked sites can be fed a Netscape-format `cookies.txt` from
 Settings → YouTube cookies. Export the cookie text from the browser session

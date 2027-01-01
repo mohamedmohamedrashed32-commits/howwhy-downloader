@@ -40,12 +40,16 @@ public final class NativeDownloader {
     private static final int ATTEMPTS = 3;
     private static final String STATE_VERSION = "nazel-segments-2";
     private static final String OLD_STATE_VERSION = "nazel-segments-1";
+    private static final java.util.regex.Pattern CONTENT_RANGE =
+            java.util.regex.Pattern.compile("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)",
+                                            java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private final java.util.concurrent.atomic.AtomicLong downloaded =
             new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile long total = -1L;
     private volatile String error = "";
     private volatile boolean pauseRequested = false;
+    private volatile HttpURLConnection live = null;
     private volatile boolean cancelRequested = false;
     private volatile boolean running = false;
 
@@ -89,6 +93,16 @@ public final class NativeDownloader {
     public void cancel() {
         cancelRequested = true;
         pauseRequested = false;
+        // Without this the cancel waits for the transfer: the flag is only read
+        // between reads, and a stalled connection never gives one.
+        HttpURLConnection open = live;
+        if (open != null) {
+            try {
+                open.disconnect();
+            } catch (Exception ignored) {
+                // nothing to do: the flag above is still read on the next tick
+            }
+        }
     }
 
     /** One byte range of the file and how much of it is already on disk. */
@@ -336,7 +350,7 @@ public final class NativeDownloader {
     }
 
     /** Take the tail of the largest unfinished range, or null when none fits. */
-    private Segment carveTail() {
+    private synchronized Segment carveTail() {
         Segment biggest = null;
         for (Segment segment : segments) {
             if (segment.end < 0L || segment.complete()) {
@@ -376,6 +390,30 @@ public final class NativeDownloader {
         return left;
     }
 
+    /**
+     * True when the saved ranges describe the whole file, in order, without a gap
+     * or an overlap. An unknown length cannot be checked this way and is refused.
+     */
+    private static boolean coversFile(List<Segment> saved, long size) {
+        if (size <= 0L) {
+            return false;
+        }
+        List<Segment> ordered = new ArrayList<Segment>(saved);
+        java.util.Collections.sort(ordered, new java.util.Comparator<Segment>() {
+            public int compare(Segment one, Segment other) {
+                return Long.compare(one.start, other.start);
+            }
+        });
+        long next = 0L;
+        for (Segment segment : ordered) {
+            if (segment.end < segment.start || segment.start != next) {
+                return false;
+            }
+            next = segment.end + 1L;
+        }
+        return next == size;
+    }
+
     private static void log(String text) {
         // Logcat, through the same tag the Python side uses.
         android.util.Log.i("nazel", text);
@@ -391,6 +429,7 @@ public final class NativeDownloader {
             RandomAccessFile file = null;
             try {
                 connection = open(url);
+                live = connection;
                 if (ranged && segment.end >= 0L) {
                     long from = segment.start + segment.done;
                     connection.setRequestProperty("Range", "bytes=" + from + "-" + segment.end);
@@ -411,6 +450,24 @@ public final class NativeDownloader {
                     // writing it at an offset would corrupt the result.
                     fail("السيرفر مايدعمش التجزئة");
                     return;
+                }
+                if (code == 206) {
+                    // A 206 is only usable if it is the range that was asked for:
+                    // a different range written at this offset reaches the end of
+                    // the counter with somebody else's bytes in the file.
+                    long from = segment.start + segment.done;
+                    long[] range = contentRange(connection);
+                    boolean wrong = range == null || range[0] != from;
+                    if (!wrong && segment.end >= 0L && range[1] > segment.end) {
+                        wrong = true;
+                    }
+                    if (!wrong && total > 0L && range[2] > 0L && range[2] != total) {
+                        wrong = true;
+                    }
+                    if (wrong) {
+                        fail("السيرفر رجّع نطاق غلط");
+                        return;
+                    }
                 }
                 file = new RandomAccessFile(partFile, "rw");
                 if (!ranged) {
@@ -501,6 +558,7 @@ public final class NativeDownloader {
                 if (connection != null) {
                     connection.disconnect();
                 }
+                live = null;
             }
         }
         if (!segment.complete() && error.isEmpty()) {
@@ -560,6 +618,25 @@ public final class NativeDownloader {
         return true;
     }
 
+    /** start, end and total of a Content-Range answer, or null when it is missing or malformed. */
+    private static long[] contentRange(HttpURLConnection connection) {
+        String header = connection.getHeaderField("Content-Range");
+        if (header == null) {
+            return null;
+        }
+        java.util.regex.Matcher match = CONTENT_RANGE.matcher(header.trim());
+        if (!match.matches()) {
+            return null;
+        }
+        long start = parseLong(match.group(1), -1L);
+        long end = parseLong(match.group(2), -1L);
+        long size = "*".equals(match.group(3)) ? -1L : parseLong(match.group(3), -1L);
+        if (start < 0L || end < start) {
+            return null;
+        }
+        return new long[] {start, end, size};
+    }
+
     private HttpURLConnection open(String address) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setConnectTimeout(TIMEOUT_MS);
@@ -612,10 +689,12 @@ public final class NativeDownloader {
             }
             writer.close();
             writer = null;
-            if (stateFile.exists()) {
-                stateFile.delete();
-            }
+            // Rename over the old file in one step: deleting it first meant a
+            // failed rename left no resume data at all.
             if (!temp.renameTo(stateFile)) {
+                if (stateFile.exists() && stateFile.delete() && temp.renameTo(stateFile)) {
+                    return;
+                }
                 // The next checkpoint will try again; the bytes on disk are safe.
                 temp.delete();
             }
@@ -730,6 +809,7 @@ public final class NativeDownloader {
             long savedTotal = -1L;
             String savedTag = "";
             String savedRanged = "";
+            int savedCount = -1;
             List<Segment> saved = new ArrayList<Segment>();
             String line;
             while ((line = reader.readLine()) != null) {
@@ -741,6 +821,8 @@ public final class NativeDownloader {
                     savedTag = line.substring(4);
                 } else if (line.startsWith("ranged=")) {
                     savedRanged = line.substring(7);
+                } else if (line.startsWith("segments=")) {
+                    savedCount = (int) parseLong(line.substring(9), -1L);
                 } else if (line.startsWith("seg=")) {
                     String[] parts = line.substring(4).trim().split(" ");
                     if (parts.length == 3) {
@@ -753,6 +835,15 @@ public final class NativeDownloader {
             reader.close();
             reader = null;
             if (saved.isEmpty() || !sameFile(savedUrl)) {
+                return null;
+            }
+            // The count written has to be the count read, and the ranges have to
+            // cover the file end to end with no gap and no overlap: a state that
+            // does not is worse than no state, because it resumes into a hole.
+            if (savedCount != saved.size()) {
+                return null;
+            }
+            if (!coversFile(saved, probe.total > 0L ? probe.total : savedTotal)) {
                 return null;
             }
             if (savedTotal > 0L && probe.total > 0L && savedTotal != probe.total) {

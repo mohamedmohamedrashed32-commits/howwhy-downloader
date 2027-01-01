@@ -125,7 +125,7 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
 | YouTube | no JavaScript runtime in the APK; yt-dlp deprecated that mode, so qualities may be missing. Bot checks may also need cookies |
 | Emulator test | restored in 2.3.1 and passing: it builds a small x86_64 app that calls `nazel.muxer.merge` on an Android 30 emulator |
 | Resume after process death | implemented in the job model; phone proof with a real `.part` file is still required |
-| Concurrent downloads | bounded to two workers; real-device throughput and merge behavior need verification |
+| Concurrent downloads | one to four workers, two by default, set in Settings; real-device throughput and merge behavior need verification |
 | Cookies are paste-only | no file picker in the WebView |
 
 
