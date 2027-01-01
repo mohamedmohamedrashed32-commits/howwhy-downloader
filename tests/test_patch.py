@@ -185,6 +185,47 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn('name.equals("itag")', java)
         self.assertIn('name.equals("clen")', java)
 
+    def test_a_206_has_to_be_the_range_that_was_asked_for(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("contentRange(connection)", java)
+        self.assertIn("Content-Range", java)
+        self.assertIn("range[0] != from", java)
+
+    def test_a_saved_state_has_to_describe_the_whole_file(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("savedCount != saved.size()", java)
+        self.assertIn("coversFile(saved,", java)
+        self.assertIn("segment.start != next", java)
+
+    def test_the_state_file_is_replaced_in_one_step(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("if (!temp.renameTo(stateFile)) {", java)
+        self.assertNotIn("if (stateFile.exists()) {\n                stateFile.delete();\n            }\n            if (!temp.renameTo(stateFile))", java)
+
+    def test_cancel_drops_the_live_connection(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("HttpURLConnection open = live;", java)
+        self.assertIn("open.disconnect();", java)
+
+    def test_the_docs_agree_with_the_version_and_the_worker_setting(self):
+        from tests.support import ROOT
+        spec = (ROOT / "buildozer.spec").read_text(encoding="utf-8")
+        self.assertIn("version = 2.4.0", spec)
+        self.assertIn("android.numeric_version = 2005000", spec)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("versionCode 2005000", readme)
+        self.assertNotIn("up to two active jobs", readme)
+        issues = (ROOT / "docs" / "ISSUES.md").read_text(encoding="utf-8")
+        self.assertNotIn("bounded to two workers", issues)
+
     def test_the_player_only_records_a_position_it_knows(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
@@ -225,7 +266,7 @@ class PlayerActivityPatchTest(unittest.TestCase):
         native = (ROOT / "android_src" / "com" / "nazel" / "downloader"
                   / "NativeDownloader.java").read_text(encoding="utf-8")
         self.assertIn("NazelLog.line(\"native transfer failed: \"", native)
-        self.assertEqual(native.count("fail("), 13,
+        self.assertEqual(native.count("fail("), 14,
                          "every failure assignment goes through fail()")
         self.assertNotIn('error = "ال', native,
                          "a failure was set without a log line")
