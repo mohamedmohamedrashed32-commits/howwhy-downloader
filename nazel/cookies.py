@@ -1,5 +1,7 @@
 """The optional cookies.txt the user pastes for sites that want a login."""
 import os
+import time
+from urllib.parse import urlsplit
 
 from . import config, files
 
@@ -20,6 +22,49 @@ def count(text):
         if len(line.split("\t")) >= 7:
             total += 1
     return total
+
+
+def header_for(url):
+    """The Cookie header this URL earns from the pasted jar, or "".
+
+    Matched by domain, so a media file served from another host gets nothing:
+    a session cookie is not something to hand to a CDN.
+    """
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    try:
+        text = files.read_private(COOKIE_FILE) or ""
+    except OSError:
+        return ""
+    now = time.time()
+    pairs = []
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("# ") or line.startswith("#Netscape"):
+            continue
+        fields = line.strip("\r\n").split("\t")
+        if len(fields) < 7:
+            continue
+        domain, _, _, _secure, expires, name, value = fields[:7]
+        domain = domain.replace("#HttpOnly_", "").lstrip(".").lower()
+        if not domain or not (host == domain or host.endswith("." + domain)):
+            continue
+        if expires.strip().isdigit() and int(expires) and int(expires) < now:
+            continue
+        pairs.append("%s=%s" % (name, value))
+    return "; ".join(pairs)
+
+
+def with_cookies(headers, url):
+    """These headers plus the jar's cookies for that URL, when it has any."""
+    merged = dict(headers or {})
+    cookie = header_for(url)
+    if cookie:
+        merged["Cookie"] = cookie
+    return merged
 
 
 def refresh(state):

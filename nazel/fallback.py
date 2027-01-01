@@ -16,6 +16,7 @@ import re
 import urllib.request
 from pathlib import Path
 
+from . import cookies
 from .logs import log
 from .transfer import probe_size
 
@@ -63,7 +64,7 @@ def _container(url):
 
 
 def fetch_page(url, timeout=TIMEOUT):
-    request = urllib.request.Request(url, headers=HEADERS)
+    request = urllib.request.Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(MAX_PAGE_BYTES)
         charset = response.headers.get_content_charset() or "utf-8"
@@ -118,7 +119,7 @@ def search(url, timeout=TIMEOUT):
             "acodec": None,
             "height": 0,
             "filesize": head_size(candidate, timeout),
-            "http_headers": dict(HEADERS),
+            "http_headers": cookies.with_cookies(HEADERS, candidate),
         })
     if playlists:
         log("fallback: %d playlist URL(s) skipped, no segment downloader here" % playlists)
@@ -134,7 +135,7 @@ def download(url, target, headers=None, progress=None, timeout=TIMEOUT):
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
     start = part.stat().st_size if part.exists() else 0
-    request = urllib.request.Request(url, headers=dict(headers or HEADERS))
+    request = urllib.request.Request(url, headers=cookies.with_cookies(headers or HEADERS, url))
     if start:
         request.add_header("Range", "bytes=%d-" % start)
     with urllib.request.urlopen(request, timeout=timeout) as response:

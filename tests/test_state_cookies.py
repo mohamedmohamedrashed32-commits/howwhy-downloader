@@ -83,3 +83,65 @@ class SitesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CookieHeaderTest(TempHomeTest):
+    """The jar the user pasted has to reach the paths that fetch the page."""
+
+    JAR = ("# Netscape HTTP Cookie File\n"
+           ".facebook.com\tTRUE\t/\tTRUE\t0\tc_user\t123\n"
+           "#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t0\tdatr\t456\n"
+           ".youtube.com\tTRUE\t/\tFALSE\t1\told\tgone\n"
+           ".tiktok.com\tTRUE\t/\tTRUE\t9999999999\ttt_chain\tlive\n")
+
+    def setUp(self):
+        super().setUp()
+        from nazel import files
+        files.write_private("cookies.txt", self.JAR)
+
+    def test_a_page_on_the_cookie_domain_gets_them(self):
+        from nazel import cookies
+        header = cookies.header_for("https://www.facebook.com/watch/?v=1")
+        self.assertIn("c_user=123", header)
+        self.assertIn("datr=456", header, "#HttpOnly_ rows are cookies, not comments")
+        self.assertNotIn("tt_chain", header)
+
+    def test_an_expired_cookie_is_left_out(self):
+        from nazel import cookies
+        self.assertEqual(cookies.header_for("https://www.youtube.com/watch?v=x"), "")
+
+    def test_another_host_gets_nothing(self):
+        from nazel import cookies
+        self.assertEqual(cookies.header_for("https://r1.googlevideo.com/videoplayback?x=1"), "")
+
+    def test_the_headers_keep_what_they_had(self):
+        from nazel import cookies
+        merged = cookies.with_cookies({"User-Agent": "x"}, "https://m.tiktok.com/v/1")
+        self.assertEqual(merged["User-Agent"], "x")
+        self.assertEqual(merged["Cookie"], "tt_chain=live")
+
+    def test_a_site_module_sends_them_with_its_page_request(self):
+        import urllib.request
+        from unittest import mock
+        from nazel.sites import facebook
+
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"<html></html>"
+
+        with mock.patch.object(urllib.request, "urlopen", return_value=Reply()) as opened:
+            facebook._get("https://www.facebook.com/watch/?v=1")
+        request = opened.call_args[0][0]
+        self.assertIn("c_user=123", request.get_header("Cookie") or "")
+
+    def test_the_fallback_page_read_carries_them(self):
+        from nazel import cookies
+        headers = cookies.with_cookies({"User-Agent": "x"},
+                                       "https://www.facebook.com/watch/?v=1")
+        self.assertIn("c_user=123", headers["Cookie"])

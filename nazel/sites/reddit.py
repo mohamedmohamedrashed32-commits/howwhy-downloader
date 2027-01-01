@@ -5,8 +5,10 @@ that; this module exists for the case that matters more here - the direct MP4
 that Reddit itself publishes as `fallback_url`, which needs no extraction at
 all and can go straight to the native transfer.
 """
+
 import json
 from urllib.request import Request, urlopen
+from .. import cookies
 
 DOMAINS = ("reddit.com", "redd.it", "v.redd.it")
 FAILURE_HINT = "ريديت أحيانا بيقفل البوست على الزوار. جرّب تفتح اللينك في المتصفح الأول."
@@ -29,7 +31,7 @@ def json_url(url):
 
 
 def _get(url):
-    request = Request(url, headers=HEADERS)
+    request = Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urlopen(request, timeout=TIMEOUT) as response:
         return response.read().decode("utf-8", "replace")
 

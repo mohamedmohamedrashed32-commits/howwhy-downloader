@@ -1,6 +1,8 @@
 """TikTok: the universal data block on the page carries the playable address."""
+
 import json
 import re
+from .. import cookies
 
 DOMAINS = ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
 FAILURE_HINT = "تيك توك بيرفض الطلبات من غير كوكيز أحيانا. جرّب تاني، ولو كرر الصق كوكيز."
@@ -17,7 +19,7 @@ DATA_BLOCK = re.compile(
 
 def _get(url):
     from urllib.request import Request, urlopen
-    request = Request(url, headers=HEADERS)
+    request = Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urlopen(request, timeout=TIMEOUT) as response:
         return response.read().decode("utf-8", "replace")
 

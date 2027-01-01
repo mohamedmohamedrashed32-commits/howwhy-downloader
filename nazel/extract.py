@@ -6,7 +6,7 @@ file or knows about the queue: the engine owns both.
 """
 import yt_dlp
 
-from . import cookies, formats, muxer, sites
+from . import cookies as cookie_jar, formats, muxer, sites
 from .logs import MediaLogger, log, log_exception
 from .transfer import probe_size
 
@@ -43,8 +43,8 @@ def options(engine, url, **extra):
         "socket_timeout": 20, "retries": 3, "fragment_retries": 10,
         "concurrent_fragment_downloads": 2, "continuedl": True,
     }
-    if engine.state.cookie_count and cookies.path().is_file():
-        opts["cookiefile"] = str(cookies.path())
+    if engine.state.cookie_count and cookie_jar.path().is_file():
+        opts["cookiefile"] = str(cookie_jar.path())
     runtime = js_runtime()
     if runtime:
         # yt-dlp wants a dict of {runtime: {config}}: a plain "quickjs:/path"
@@ -125,7 +125,8 @@ def page(engine, url):
         merged.append(fmt)
         if key and formats.direct(fmt):
             engine._plain[str(fmt["format_id"])] = {
-                "url": fmt["url"], "headers": fmt.get("http_headers") or {},
+                "url": fmt["url"],
+                "headers": cookie_jar.with_cookies(fmt.get("http_headers"), fmt["url"]),
                 "id": info.get("id") or quick.get("id") or "",
                 "ext": fmt.get("ext") or "mp4", "via": "native"}
 

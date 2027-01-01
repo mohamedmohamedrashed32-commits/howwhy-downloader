@@ -5,8 +5,10 @@ playable_url_quality_hd, and the browser_native_hd_url / browser_native_sd_url
 pair. Those are plain MP4 links, so a Facebook video can be taken without a JS
 runtime - unlike YouTube, whose URLs are behind a challenge.
 """
+
 import json
 import re
+from .. import cookies
 
 DOMAINS = ("facebook.com", "fb.watch", "fb.com")
 FAILURE_HINT = "فيسبوك غالبا محتاج كوكيز. افتح كوكيز والصق الملف وجرب تاني"
@@ -30,7 +32,7 @@ HEIGHTS = {"hd": 720, "sd": 360}
 
 def _get(url):
     from urllib.request import Request, urlopen
-    request = Request(url, headers=HEADERS)
+    request = Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urlopen(request, timeout=TIMEOUT) as response:
         return response.read().decode("utf-8", "replace")
 
