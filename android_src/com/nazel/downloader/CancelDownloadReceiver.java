@@ -36,11 +36,17 @@ public final class CancelDownloadReceiver extends BroadcastReceiver {
         try (FileOutputStream out = new FileOutputStream(commands, false)) {
             out.write(command.getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
-        } catch (Exception ignored) { }
+        } catch (Exception error) {
+            NazelLog.line("notification action: command write failed: "
+                    + NazelLog.describe(error));
+        }
         try {
             // Same reason as ShareActivity: the service reads its extras with no
             // null check, so it has to be started the way its own class does it.
             ServiceNazel.start(context, "");
-        } catch (Exception ignored) { }
+        } catch (Exception error) {
+            NazelLog.line("notification action: service start failed: "
+                    + NazelLog.describe(error));
+        }
     }
 }

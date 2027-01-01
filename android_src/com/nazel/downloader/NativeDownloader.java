@@ -131,7 +131,7 @@ public final class NativeDownloader {
     public boolean start(String url, String path, String userAgent, String referer,
                          String statePath) {
         if (running) {
-            error = "التحميل شغال بالفعل";
+            fail("التحميل شغال بالفعل");
             return false;
         }
         running = true;
@@ -161,7 +161,7 @@ public final class NativeDownloader {
                 // ETag or a different URL. Drop the partial instead of leaving
                 // its tail behind for the new segments to write over.
                 if (partFile.exists() && !partFile.delete()) {
-                    error = "مقدرتش أمسح الملف الناقص";
+                    fail("مقدرتش أمسح الملف الناقص");
                     return false;
                 }
                 plan(probe.ranged);
@@ -184,7 +184,7 @@ public final class NativeDownloader {
                 return false;
             }
             if (total > 0L && !complete()) {
-                error = "الملف مانزلش كامل";
+                fail("الملف مانزلش كامل");
                 saveState();
                 return false;
             }
@@ -192,7 +192,7 @@ public final class NativeDownloader {
             // ending without an error is the whole answer.
             return finish();
         } catch (Exception failure) {
-            error = describe(failure);
+            fail(describe(failure));
             // Nothing was planned, so there is nothing to record: writing here
             // would replace a good segment map with an empty one and throw away
             // everything already downloaded.
@@ -387,7 +387,7 @@ public final class NativeDownloader {
                 if (code >= 400) {
                     segment.failure = "HTTP " + code;
                     if (code != 408 && code != 429 && code < 500) {
-                        error = segment.failure;
+                        fail(segment.failure);
                         return;
                     }
                     attempt++;
@@ -397,7 +397,7 @@ public final class NativeDownloader {
                 if (ranged && segment.end >= 0L && code != 206) {
                     // The server answered a range request with the whole file;
                     // writing it at an offset would corrupt the result.
-                    error = "السيرفر مايدعمش التجزئة";
+                    fail("السيرفر مايدعمش التجزئة");
                     return;
                 }
                 file = new RandomAccessFile(partFile, "rw");
@@ -464,7 +464,7 @@ public final class NativeDownloader {
                 segment.failure = describe(failure);
                 attempt++;
                 if (attempt >= ATTEMPTS) {
-                    error = segment.failure;
+                    fail(segment.failure);
                     return;
                 }
                 backoff(attempt);
@@ -482,7 +482,7 @@ public final class NativeDownloader {
             }
         }
         if (!segment.complete() && error.isEmpty()) {
-            error = segment.failure.isEmpty() ? "الشبكة قطعت التحميل" : segment.failure;
+            fail(segment.failure.isEmpty() ? "الشبكة قطعت التحميل" : segment.failure);
         }
     }
 
@@ -513,23 +513,23 @@ public final class NativeDownloader {
 
     private boolean finish() throws IOException {
         if (total > 0L && downloaded.get() < total) {
-            error = "الملف مانزلش كامل";
+            fail("الملف مانزلش كامل");
             return false;
         }
         if (total > 0L && partFile.isFile() && partFile.length() != total) {
             // A counter can agree with itself while the file on disk does not.
-            error = "حجم الملف على الجهاز مش مطابق";
+            fail("حجم الملف على الجهاز مش مطابق");
             return false;
         }
         String path = partFile.getAbsolutePath();
         path = path.substring(0, path.length() - ".part".length());
         File target = new File(path);
         if (target.exists() && !target.delete()) {
-            error = "ماقدرتش أستبدل الملف القديم";
+            fail("ماقدرتش أستبدل الملف القديم");
             return false;
         }
         if (!partFile.renameTo(target)) {
-            error = "ماقدرتش أحفظ الملف";
+            fail("ماقدرتش أحفظ الملف");
             return false;
         }
         if (stateFile.exists()) {
@@ -718,6 +718,13 @@ public final class NativeDownloader {
         } catch (Exception invalid) {
             return fallback;
         }
+    }
+
+    /** Set the failure and put one line about it in the log the user exports. */
+    private void fail(String reason) {
+        error = reason;
+        NazelLog.line("native transfer failed: " + reason
+                + (partFile == null ? "" : " file " + partFile.getName()));
     }
 
     private static String describe(Exception failure) {

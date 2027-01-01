@@ -276,7 +276,8 @@ public class ShareActivity extends Activity {
             // and PythonService reads them without a null check: sharing with the
             // app closed crashed there instead of starting the service.
             ServiceNazel.start(this, "");
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            NazelLog.line("share sheet: service start failed: " + NazelLog.describe(error));
         }
     }
 
@@ -290,7 +291,8 @@ public class ShareActivity extends Activity {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(launch);
             }
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            NazelLog.line("share sheet: open app failed: " + NazelLog.describe(error));
         }
     }
 }

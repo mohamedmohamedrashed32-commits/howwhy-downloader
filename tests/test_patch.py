@@ -115,6 +115,52 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("MAX_POLL_FAILURES", script)
         self.assertIn("pollFailures", script)
 
+    def test_the_java_side_writes_the_same_log_lines_as_python(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NazelLog.java").read_text(encoding="utf-8")
+        python = (ROOT / "nazel" / "logs.py").read_text(encoding="utf-8")
+        # The report is one file read by both, so the shape has to agree.
+        self.assertIn('"yyyy-MM-dd HH:mm:ss"', java)
+        self.assertIn("%Y-%m-%d %H:%M:%S", python)
+        self.assertIn('" ["', java)
+        self.assertIn("%s [%s] %s", python)
+        self.assertIn("who.substring(0, 16)", java)
+        self.assertIn("name[:16]", python)
+        # Same redaction rule on both sides: the query goes, a video id stays.
+        pattern = r"(https?://[^\s?]+)\?\S+"
+        self.assertIn(pattern, python)
+        self.assertIn(pattern.replace("\\", "\\\\"), java,
+                      "the Java pattern is the same regex, escaped for a Java literal")
+        self.assertIn(r"[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)", python)
+        self.assertIn("[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)", java)
+        self.assertIn("nazel.log.lock", java)
+        self.assertIn("LOCK_NAME = \"nazel.log.lock\"", python)
+        self.assertIn("nazel.log", java)
+        self.assertNotIn("renameTo", java,
+                         "Java must never rotate the file Python owns")
+        self.assertNotIn("PREVIOUS", java)
+
+    def test_a_failure_on_the_java_side_reaches_the_log(self):
+        from tests.support import ROOT
+        native = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                  / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("NazelLog.line(\"native transfer failed: \"", native)
+        self.assertEqual(native.count("fail("), 13,
+                         "every failure assignment goes through fail()")
+        self.assertNotIn('error = "ال', native,
+                         "a failure was set without a log line")
+        share = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                 / "ShareActivity.java").read_text(encoding="utf-8")
+        self.assertIn("share sheet: service start failed", share)
+        self.assertIn("share sheet: open app failed", share)
+        receiver = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                    / "CancelDownloadReceiver.java").read_text(encoding="utf-8")
+        self.assertIn("notification action: command write failed", receiver)
+        self.assertIn("notification action: service start failed", receiver)
+        self.assertNotIn("catch (Exception ignored) { }", receiver,
+                         "a swallowed failure is what left no trace")
+
     def test_the_player_keeps_the_position_and_the_users_pause(self):
         from tests.support import ROOT
         source = (ROOT / "android_src" / "com" / "nazel" / "downloader"
