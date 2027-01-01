@@ -16,6 +16,22 @@ class SettingsTest(TempHomeTest):
             with self.assertRaises(ValueError):
                 settings.update(value, None)
 
+    def test_a_folder_name_the_volume_refuses_is_rejected(self):
+        for value in ('Bad<name', 'Bad>name', 'Bad*name', 'Bad?name', 'Bad"name',
+                      'Bad|name', "Bad:name"):
+            with self.assertRaises(ValueError):
+                settings.update(None, value)
+
+    def test_a_very_long_folder_name_is_rejected(self):
+        with self.assertRaises(ValueError):
+            settings.update(None, "x" * 41)
+
+    def test_valid_json_that_is_not_an_object_does_not_break_the_read(self):
+        from nazel import files
+        for raw in ("[1, 2]", "5", '"Nazel"', "null"):
+            files.write_private(settings.FILE, raw)
+            self.assertEqual(settings.get(), settings.DEFAULTS)
+
     def test_folder_traversal_is_rejected(self):
         for value in ("../Other", "Nazel/../../Other", "C:/private"):
             with self.assertRaises(ValueError):

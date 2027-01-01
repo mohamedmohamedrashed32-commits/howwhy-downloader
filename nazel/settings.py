@@ -7,15 +7,22 @@ from . import files
 FILE = "settings.json"
 _LOCK = threading.RLock()
 DEFAULTS = {"max_workers": 2, "download_folder": "Nazel"}
+# What a FAT32/sdcardfs volume refuses, and what Android's file providers
+# refuse: a name with one of these fails only after the whole download is done.
+FORBIDDEN = '<>:"|?*'
+MAX_PART = 40
 
 
 def _clean_folder(value):
     value = str(value or "Nazel").strip().replace('\\', '/')
     parts = [part.strip() for part in value.split('/') if part.strip()]
-    if not parts or any(part in ('.', '..') or ':' in part for part in parts):
+    if not parts or any(part in ('.', '..') for part in parts):
         raise ValueError("اسم مجلد غير صالح")
-    if any(any(ord(ch) < 32 for ch in part) for part in parts):
-        raise ValueError("اسم مجلد غير صالح")
+    for part in parts:
+        if any(ch in FORBIDDEN for ch in part) or any(ord(ch) < 32 for ch in part):
+            raise ValueError("اسم المجلد فيه حرف مش مسموح: " + FORBIDDEN)
+        if len(part) > MAX_PART:
+            raise ValueError("اسم المجلد طويل جدا، خليه أقل من %d حرف" % MAX_PART)
     return '/'.join(parts)[:120]
 
 
@@ -24,6 +31,10 @@ def get():
         try:
             data = json.loads(files.read_private(FILE) or "{}")
         except (ValueError, TypeError, OSError):
+            data = {}
+        if not isinstance(data, dict):
+            # Valid JSON that is not an object (a list, a number) used to reach
+            # data.get() and take the whole settings read down with it.
             data = {}
         workers = data.get("max_workers", DEFAULTS["max_workers"])
         try:

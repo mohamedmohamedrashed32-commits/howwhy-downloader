@@ -344,6 +344,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             try:
                 result = settings.update(payload.get("max_workers"), payload.get("download_folder"))
+                # A raised limit is meant to start the queued jobs now, not
+                # when the next download finishes.
+                with engine._lock:
+                    engine._dispatch_locked()
                 return self._json({"saved": True, "settings": result})
             except ValueError as error:
                 return self._json({"saved": False, "error": str(error)})

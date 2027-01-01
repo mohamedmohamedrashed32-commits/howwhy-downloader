@@ -585,6 +585,8 @@
   $('cookie-save').addEventListener('click', function () {
     post('/api/cookies', {text:$('cookie-text').value}).then(function (result) {
       setText($('settings-feedback'), result.saved ? 'تم حفظ الكوكيز على الجهاز.' : (result.error || 'مقدرتش أحفظ الكوكيز.'));
+      // The box holds a login: it does not stay on the screen after saving.
+      if (result.saved) { $('cookie-text').value = ''; }
       refreshAll();
     });
   });
