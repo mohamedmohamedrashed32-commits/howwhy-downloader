@@ -8,9 +8,11 @@ import socket
 import threading
 import time
 
-from . import android, config, cookies, engine, files, server
+# The activity process imports this module before it can paint, so nothing heavy
+# is imported here: the engine, the server and yt-dlp are pulled in by the code
+# that actually needs them, which in the activity is only the fallback path.
+from . import android, config, files
 from .logs import log, log_exception
-from .state import State
 
 PORT_FILE = "port.txt"
 SERVICE_WAIT_SECONDS = 6.0
@@ -104,6 +106,7 @@ def _warm_up(running=None):
         ready = getattr(running, "first_state", None)
         if ready is not None and not ready.wait(WARMUP_DELAY_SECONDS):
             log("warm-up: no state request after %.1fs, loading anyway" % WARMUP_DELAY_SECONDS)
+    from . import engine
     engine.preload()
     log("milestone engine-loaded %.3f" % time.monotonic())
 
@@ -115,6 +118,9 @@ def serve():
     starts first, and the yt-dlp import (seconds of CPU on the phone) runs
     afterwards on an idle thread instead of holding up the first frame.
     """
+    from . import cookies, engine, server
+    from .state import State
+
     state = State()
     state.restore()
     cookies.refresh(state)

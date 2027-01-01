@@ -24,6 +24,22 @@ class PortFileHeartbeatTest(TempHomeTest):
         app.touch_port_file()  # must not raise when nothing has been written yet
 
 
+class ActivityImportTest(TempHomeTest):
+    """The activity imports the start-up module before it can paint."""
+
+    def test_the_activity_path_does_not_pull_the_downloader_in(self):
+        import subprocess
+        import sys
+        from tests.support import ROOT
+        code = ("import sys; import nazel.app; "
+                "print('yt_dlp' in sys.modules, 'nazel.engine' in sys.modules, "
+                "'nazel.server' in sys.modules)")
+        out = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
+                             capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "False False False",
+                         "the activity pays for yt-dlp and the engine before its first frame")
+
+
 class MainLoopTest(TempHomeTest):
     """The loop must answer a main-thread call at once and sleep when idle."""
 
