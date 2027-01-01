@@ -1,4 +1,4 @@
-"""Media scanning and a durable, bounded download queue."""
+"""Media scanning, extraction and transfer; the queue itself is nazel/queue.py."""
 import logging
 import re
 import shutil
@@ -66,8 +66,8 @@ class Engine:
             store=self.job_store, state=self.state, lock=self._lock,
             pending=self._queue, active=self._active, controls=self._controls,
             start_job=self._start_worker, aggregate=self._aggregate_from_active,
-            scanning=lambda: self._scan_running, produce=self._produce,
-            notify=self.sync_notifications)
+            scanning=lambda: self._scan_running, fetch=self.fetch,
+            merge_lock=self._merge_lock, notify=self.sync_notifications)
 
         self._scan_running = False
         self._scan_epoch = 0
@@ -421,7 +421,7 @@ class Engine:
         return self.runner.list_jobs()
 
     def _produce(self, url, row, root, job_id=None, control=None, name=""):
-        return queue.produce(self, url, row, root, job_id, control, name)
+        return self.runner.produce(url, row, root, job_id, control, name)
 
     def _fetch(self, url, format_id, folder, suffix, job_id, low, high, control):
         """One transfer, with one repair attempt when it is worth it.

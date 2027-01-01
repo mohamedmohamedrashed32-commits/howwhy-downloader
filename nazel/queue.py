@@ -2,8 +2,8 @@
 
 One job at a time per worker, bounded by the saved setting, with pause, resume
 and cancel honoured between chunks rather than at the end. All state lives in the
-job store; these functions take the engine because it owns the store, the lock
-and the view state.
+job store; the queue is built from the pieces it uses, so nothing in here reaches
+back into the engine that wires it.
 """
 import shutil
 from pathlib import Path
@@ -11,21 +11,21 @@ from pathlib import Path
 from . import android, config, muxer, publish, settings
 from .logs import log_exception
 from .transfer import (CancelRequested, PauseRequested, check_control,
-                       short as _short)
+                       ensure_media, pretty_name, short as _short)
 
 
 class Queue:
     """Dispatch and progress aggregation, built from the pieces it uses.
 
     It gets the store, the lock, the view state, the pending list, the active
-    set, the controls, and four callables that belong to the engine: start a
-    worker, read the current scan flag, run one job's transfer, and refresh the
+    set, the controls, and the engine's transfer pieces: start a worker, read the
+    current scan flag, run one transfer, take the merge lock, refresh the
     notifications. Nothing here reaches into the engine itself; the rows it
     touches are read and written through the view state.
     """
 
     def __init__(self, store, state, lock, pending, active, controls,
-                 start_job, aggregate, scanning, produce, notify):
+                 start_job, aggregate, scanning, fetch, merge_lock, notify):
         self.store = store
         self.state = state
         self.lock = lock
@@ -35,7 +35,8 @@ class Queue:
         self.start_job = start_job
         self.aggregate = aggregate
         self.scanning = scanning
-        self.produce = produce
+        self.fetch = fetch
+        self.merge_lock = merge_lock
         self.notify = notify
 
     def find_row(self, job):
@@ -214,6 +215,36 @@ class Queue:
     def list_jobs(self):
         return self.store.list()
 
+    def produce(self, url, row, root, job_id=None, control=None, name=""):
+        if row["kind"] != "merge":
+            if job_id:
+                self.store.update(job_id, phase="downloading")
+            suffix = "صوت" if row["kind"] == "audio" else "فيديو"
+            produced = self.fetch(url, row["id"], root / "media", suffix,
+                                  job_id, 0, 92, control)
+            return pretty_name(produced, name)
+        video = self.fetch(url, row["id"], root / "video", "فيديو",
+                           job_id, 0, 75, control)
+        check_control(control or {})
+        audio = self.fetch(url, row["audio_id"], root / "audio", "صوت",
+                           job_id, 75, 90, control)
+        check_control(control or {})
+        if job_id:
+            self.store.update(job_id, phase="finalizing")
+        self.state.say("بيكمّل الملف...")
+        if config.IS_ANDROID:
+            self.notify()
+        output = root / (video.stem.removesuffix(" (فيديو)") + ".mp4")
+        with self.merge_lock:
+            check_control(control or {})
+            muxer.merge(video, audio, output,
+                        control_check=lambda: check_control(control or {}))
+        check_control(control or {})
+        output = ensure_media(output)
+        if job_id:
+            self.store.update(job_id, phase="complete")
+        return pretty_name(output, name)
+
 
 def is_transient_network_error(error):
     """Network interruptions are resumable; permanent extraction errors are not."""
@@ -222,33 +253,3 @@ def is_transient_network_error(error):
         "timed out", "timeout", "connection", "network", "dns",
         "temporary failure", "name resolution", "unreachable", "broken pipe",
     ))
-
-
-def produce(engine, url, row, root, job_id=None, control=None, name=""):
-    if row["kind"] != "merge":
-        if job_id:
-            engine.job_store.update(job_id, phase="downloading")
-        suffix = "صوت" if row["kind"] == "audio" else "فيديو"
-        produced = engine._fetch(url, row["id"], root / "media", suffix,
-                               job_id, 0, 92, control)
-        return engine._pretty_name(produced, name)
-    video = engine._fetch(url, row["id"], root / "video", "فيديو",
-                        job_id, 0, 75, control)
-    engine._check_control(control or {})
-    audio = engine._fetch(url, row["audio_id"], root / "audio", "صوت",
-                        job_id, 75, 90, control)
-    engine._check_control(control or {})
-    if job_id:
-        engine.job_store.update(job_id, phase="finalizing")
-    engine.state.say("بيكمّل الملف...")
-    if config.IS_ANDROID:
-        engine.sync_notifications()
-    output = root / (video.stem.removesuffix(" (فيديو)") + ".mp4")
-    with engine._merge_lock:
-        engine._check_control(control or {})
-        muxer.merge(video, audio, output, control_check=lambda: engine._check_control(control or {}))
-    engine._check_control(control or {})
-    output = engine._ensure_media(output)
-    if job_id:
-        engine.job_store.update(job_id, phase="complete")
-    return engine._pretty_name(output, name)

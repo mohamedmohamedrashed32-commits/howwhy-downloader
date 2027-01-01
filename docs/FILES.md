@@ -11,7 +11,8 @@
 | `android_src/com/nazel/downloader/CancelDownloadReceiver.java` | notification action bridge to the service command file |
 | `assets/presplash.png` | dark Android launcher icon and presplash |
 | `nazel/server.py` | loopback HTTP server and API |
-| `nazel/engine.py` | scan and download jobs |
+| `nazel/engine.py` | scan, extraction and transfer |
+| `nazel/queue.py` | the queue: dispatch, run one job, pause, resume, cancel |
 | `nazel/formats.py` | yt-dlp formats to the two lists |
 | `nazel/sites/` | one file per site with special behaviour |
 | `nazel/cookies.py` | the pasted cookies.txt |
