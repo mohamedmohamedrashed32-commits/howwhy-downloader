@@ -94,6 +94,17 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("Theme.Black.NoTitleBar.Fullscreen", source)
         self.assertIn('android:exported=\\"false\\"', source)
 
+    def test_the_share_sheet_retries_before_it_gives_up(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "ShareActivity.java").read_text(encoding="utf-8")
+        self.assertIn("listening(port)", java)
+        self.assertIn("onReceivedError", java)
+        self.assertIn("giveUp", java)
+        script = (ROOT / "ui" / "share.js").read_text(encoding="utf-8")
+        self.assertIn("MAX_POLL_FAILURES", script)
+        self.assertIn("pollFailures", script)
+
     def test_the_player_keeps_the_position_and_the_users_pause(self):
         from tests.support import ROOT
         source = (ROOT / "android_src" / "com" / "nazel" / "downloader"

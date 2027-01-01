@@ -122,11 +122,14 @@
       body.appendChild(notice('مفيش جودات متاحة للرابط ده.', false));
     }
   }
+  var pollFailures = 0;
+  var MAX_POLL_FAILURES = 10;
   function poll() {
     if (!sessionId) { return; }
     fetch('/api/share?id=' + encodeURIComponent(sessionId), {cache:'no-store'})
       .then(function (r) { return r.json(); })
       .then(function (session) {
+        pollFailures = 0;
         if (session.error && !session.status) {
           $('body').textContent = '';
           $('body').appendChild(notice(session.error, false));
@@ -136,6 +139,13 @@
         if (session.status === 'scanning') { timer = window.setTimeout(poll, 400); }
       })
       .catch(function () {
+        // One failed request is not the end: the service may be a moment away
+        // from answering, and a scan can take seconds.
+        pollFailures += 1;
+        if (pollFailures <= MAX_POLL_FAILURES) {
+          timer = window.setTimeout(poll, 500);
+          return;
+        }
         $('body').textContent = '';
         $('body').appendChild(notice('مقدرتش أوصل للتطبيق. جرّب تاني.', false));
       });

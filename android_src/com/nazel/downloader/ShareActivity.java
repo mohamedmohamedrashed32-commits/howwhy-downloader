@@ -37,8 +37,10 @@ public class ShareActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
     private View skeleton;
+    private TextView statusText;
     private String sharedUrl = "";
     private boolean loading = false;
+    private boolean loaded = false;
     private int tries = 0;
 
     @Override protected void onCreate(Bundle state) {
@@ -69,6 +71,7 @@ public class ShareActivity extends Activity {
         }
         sharedUrl = next;
         loading = false;
+        loaded = false;
         tries = 0;
         if (webView != null) {
             webView.setVisibility(View.GONE);
@@ -111,6 +114,7 @@ public class ShareActivity extends Activity {
         root.addView(placeholder, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, height));
         skeleton = placeholder;
+        statusText = text;
 
         WebView view = new WebView(this);
         view.setBackgroundColor(Color.TRANSPARENT);
@@ -140,11 +144,30 @@ public class ShareActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView source, String url) {
+                loaded = true;
+                loading = false;
                 if (skeleton != null) {
                     skeleton.setVisibility(View.GONE);
                 }
                 if (webView != null) {
                     webView.setVisibility(View.VISIBLE);
+                }
+            }
+
+            @Override public void onReceivedError(WebView source, int code, String description,
+                                                  String failingUrl) {
+                // The page did not open: let the retry loop try again rather
+                // than leaving the sheet on a raw connection error.
+                loading = false;
+            }
+
+            @Override public void onReceivedError(WebView source,
+                                                  android.webkit.WebResourceRequest request,
+                                                  android.webkit.WebResourceError error) {
+                // From API 23 the main frame's error arrives here instead of
+                // the four-argument callback above.
+                if (request == null || request.isForMainFrame()) {
+                    loading = false;
                 }
             }
         });
@@ -158,7 +181,10 @@ public class ShareActivity extends Activity {
     private void connect() {
         int port = readPort();
         String token = readPrivate("session.token").trim();
-        if (port > 0 && !token.isEmpty() && !loading) {
+        // port.txt outlives the process that wrote it, so the file is not proof
+        // that anything is listening: ask the socket before loading the page,
+        // and a page that fails to open is retried instead of ending the sheet.
+        if (port > 0 && !token.isEmpty() && !loaded && !loading && listening(port)) {
             loading = true;
             String url = "http://127.0.0.1:" + port + "/share?t=" + token
                     + "&u=" + android.net.Uri.encode(sharedUrl);
@@ -166,7 +192,7 @@ public class ShareActivity extends Activity {
             return;
         }
         if (tries++ > MAX_TRIES) {
-            finish();
+            giveUp();
             return;
         }
         handler.postDelayed(new Runnable() {
@@ -174,6 +200,34 @@ public class ShareActivity extends Activity {
                 connect();
             }
         }, 150);
+    }
+
+    /** True when something accepts a connection on that loopback port. */
+    private boolean listening(int port) {
+        java.net.Socket socket = new java.net.Socket();
+        try {
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
+            return true;
+        } catch (Exception notYet) {
+            return false;
+        } finally {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+                // Closing a socket that never opened cannot fail in a way we act on.
+            }
+        }
+    }
+
+    private void giveUp() {
+        if (statusText != null) {
+            statusText.setText("مقدرتش أوصل للتطبيق. افتح نازل وجرب تاني.");
+        }
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                finish();
+            }
+        }, 2500);
     }
 
     private int readPort() {
