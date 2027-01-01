@@ -130,8 +130,11 @@ public final class PlayerActivity extends Activity {
         // Pause, do not release: releasing here left a black screen with no
         // player when the user came back to it. The position and the user's own
         // play/pause state are what the return trip needs.
-        if (video != null) {
-            rememberPosition();
+        // Only a prepared player knows where it is: reading it before that would
+        // record a zero the user never chose, and the return trip would restart
+        // the video from the beginning.
+        if (video != null && prepared) {
+            rememberPosition(true);
             wasPlaying = video.isPlaying();
             if (wasPlaying) {
                 video.pause();
@@ -161,9 +164,20 @@ public final class PlayerActivity extends Activity {
     }
 
     private void rememberPosition() {
+        rememberPosition(false);
+    }
+
+    /**
+     * Take the player's position, optionally including zero.
+     *
+     * <p>Zero is usually a player that has not started, and then the position
+     * already held is the better one - but it is also where a user who went back
+     * to the beginning left the video, and that has to be remembered too.
+     */
+    private void rememberPosition(boolean includeZero) {
         try {
             int current = video.getCurrentPosition();
-            if (current > 0) {
+            if (current > 0 || (includeZero && current == 0)) {
                 position = current;
             }
         } catch (RuntimeException ignored) {

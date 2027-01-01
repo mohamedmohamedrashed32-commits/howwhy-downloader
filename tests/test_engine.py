@@ -94,6 +94,36 @@ class WifiOnlyGateTest(TempHomeTest):
             subject._dispatch_locked()
         self.assertNotEqual(subject.job_store.get(job_id)["state"], "queued")
 
+    def test_wifi_going_away_pauses_a_running_download(self):
+        from nazel import settings
+        settings.update(wifi_only=True)
+        subject = self.engine(wifi=False)
+        folder = subject.job_store  # keep the name close to the store below
+        from nazel import config
+        base = config.files_dir() / "jobs" / "running"
+        base.mkdir(parents=True, exist_ok=True)
+        job = subject.job_store.create("https://example.com/v",
+                                       {"id": "18", "kind": "video"}, base, "clip")
+        subject.job_store.update(job["id"], state="running")
+        subject._controls[job["id"]] = {"pause": False, "cancel": False}
+        self.assertEqual(subject.enforce_network_gate(), 1)
+        self.assertTrue(subject._controls[job["id"]]["pause"],
+                        "a download on mobile data has to stop when the setting is on")
+
+    def test_wifi_going_away_leaves_work_alone_when_the_setting_is_off(self):
+        from nazel import settings
+        settings.update(wifi_only=False)
+        subject = self.engine(wifi=False)
+        from nazel import config
+        base = config.files_dir() / "jobs" / "running"
+        base.mkdir(parents=True, exist_ok=True)
+        job = subject.job_store.create("https://example.com/v",
+                                       {"id": "18", "kind": "video"}, base, "clip")
+        subject.job_store.update(job["id"], state="running")
+        subject._controls[job["id"]] = {"pause": False, "cancel": False}
+        self.assertEqual(subject.enforce_network_gate(), 0)
+        self.assertFalse(subject._controls[job["id"]]["pause"])
+
     def test_an_unknown_network_does_not_hold_anything_back(self):
         from nazel import settings
         settings.update(wifi_only=True)
@@ -151,6 +181,54 @@ class RetryAndClearTest(TempHomeTest):
         self.assertFalse(subject.retry(job_id))
         self.assertFalse(subject.clear(job_id))
         self.assertIsNotNone(subject.job_store.get(job_id))
+
+
+class ClearTempSafetyTest(TempHomeTest):
+    """Clearing old jobs must never reach outside the jobs folder."""
+
+    def test_the_current_directory_survives_a_clear(self):
+        import os
+        from nazel import config, engine as engine_module
+        subject = engine_module.Engine(State())
+        base = config.files_dir() / "jobs"
+        old = int(time.time()) - 30 * 86400
+        for index in range(55):
+            folder = base / ("old%02d" % index)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "clip.mp4").write_bytes(b"x")
+            job = subject.job_store.create("https://example.com/%d" % index,
+                                           {"id": str(index)}, folder, "old")
+            # Distinct ages: the oldest are the ones a prune drops.
+            subject.job_store.update(job["id"], state="done", created_at=old + index)
+        here = self.home / "here"
+        here.mkdir(parents=True, exist_ok=True)
+        (here / "keep.txt").write_text("keep", encoding="utf-8")
+        was = Path.cwd()
+        os.chdir(here)
+        try:
+            subject.clear_temp()
+            self.assertTrue((here / "keep.txt").exists(),
+                            "clear_temp deleted the current directory")
+        finally:
+            os.chdir(was)
+        self.assertFalse((base / "old00").exists(),
+                         "an old job's own folder inside jobs/ should be gone")
+        self.assertTrue((base / "old54").exists(), "the newest jobs are kept")
+
+    def test_a_folder_outside_the_jobs_folder_is_left_alone(self):
+        from nazel import config, engine as engine_module
+        subject = engine_module.Engine(State())
+        outside = self.home / "documents"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / "keep.txt").write_text("keep", encoding="utf-8")
+        old = int(time.time()) - 30 * 86400
+        for index in range(55):
+            job = subject.job_store.create("https://example.com/%d" % index,
+                                           {"id": str(index)}, outside, "old")
+            subject.job_store.update(job["id"], state="done", created_at=old)
+        subject.clear_temp()
+        self.assertTrue((outside / "keep.txt").exists(),
+                        "a folder the app did not make under jobs/ must survive")
 
 
 class EngineTest(TempHomeTest):
@@ -273,6 +351,19 @@ class EngineTest(TempHomeTest):
             "A", streams=first)
         self.assertEqual(job["streams"]["137"]["url"], "https://cdn/a/137.mp4",
                          "the job must keep the URL it was created with")
+
+    def test_a_page_keeps_its_own_stream_for_a_repeated_format_id(self):
+        # The second reproduction from the review: the flat map holds whatever the
+        # last scan found, so a page's streams have to be read back per page.
+        self.make()
+        self.engine._by_url["https://site/a"] = {
+            "137": {"url": "https://cdn/a/137.mp4", "via": "native", "id": "a",
+                    "ext": "mp4", "headers": {}}}
+        self.engine._plain["137"] = {"url": "https://cdn/b/137.mp4", "via": "native",
+                                     "id": "b", "ext": "mp4", "headers": {}}
+        streams = self.engine._streams_for({"id": "137", "kind": "video"}, "https://site/a")
+        self.assertEqual(streams["137"]["url"], "https://cdn/a/137.mp4",
+                         "a scan of another video must not change this page's stream")
 
     def test_a_merge_job_keeps_both_halves(self):
         self.make()

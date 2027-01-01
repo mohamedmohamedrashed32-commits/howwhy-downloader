@@ -223,6 +223,8 @@ def run_service():
             ticks += 1
             if ticks % 8 == 0:
                 try:
+                    running.engine.enforce_network_gate()
+                    running.engine.resume_after_network()
                     running.engine.pump_gate()
                 except Exception as error:
                     log_exception("queue gate", error)

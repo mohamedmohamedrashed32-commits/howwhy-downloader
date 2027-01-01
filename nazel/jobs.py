@@ -12,7 +12,8 @@ STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
 INTERRUPTED_ERROR = "اتوقف التطبيق؛ تقدر تكمل التحميل."
 FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder",
           "state", "bytes", "percent", "speed", "error", "published_uri",
-          "created_at", "updated_at", "phase", "streams")
+          "created_at", "updated_at", "phase", "streams", "expected_size",
+          "paused_for_network")
 
 
 PERSIST_INTERVAL = 2.0
@@ -39,7 +40,8 @@ class JobStore:
                 # phase, title and stream may be absent in an older record; the
                 # rest identify the job and must be there.
                 required = tuple(k for k in FIELDS
-                                 if k not in ("phase", "title", "streams"))
+                                 if k not in ("phase", "title", "streams", "expected_size",
+                                              "paused_for_network"))
                 if not isinstance(item, dict) or not all(k in item for k in required):
                     continue
                 job = {k: item.get(k) for k in FIELDS}
@@ -153,12 +155,17 @@ class JobStore:
             for index, job in enumerate(over):
                 age = moment - (job.get("created_at") or 0)
                 if index >= keep and age > days * 86400:
-                    drop.append(job["id"])
-            for job_id in drop:
-                self._jobs.pop(job_id, None)
-            if drop:
+                    drop.append(job)
+            dropped = []
+            for job in drop:
+                gone = self._jobs.pop(job["id"], None)
+                if gone is not None:
+                    dropped.append(dict(gone))
+            if dropped:
                 self._write_locked()
-            return drop
+            # The jobs themselves, not their ids: the caller has to delete their
+            # folders, and an id it can no longer look up reads as Path("").
+            return dropped
 
     def remove(self, job_id):
         with self._lock:

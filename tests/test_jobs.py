@@ -71,7 +71,8 @@ class PruneTest(TempHomeTest):
         store.update(live["id"], state="paused")
         store.update(live["id"], created_at=now - 30 * 86400)
         dropped = store.prune(keep=1, days=7, now=now)
-        self.assertEqual(dropped, [old["id"]])
+        self.assertEqual([job["id"] for job in dropped], [old["id"]],
+                         "prune hands back the jobs themselves, folders and all")
         self.assertIsNotNone(store.get(fresh["id"]))
         self.assertIsNotNone(store.get(live["id"]), "a paused job is not pruned")
 
@@ -145,3 +146,16 @@ class StreamOnCreateTest(unittest.TestCase):
             finally:
                 files.read_private = real_read
                 files.write_private = real_write
+
+
+class ExpectedSizeTest(TempHomeTest):
+    """The free-space check reads a field that has to survive a restart."""
+
+    def test_expected_size_is_saved_and_read_back(self):
+        store = jobs.JobStore()
+        job = store.create("https://example.com/v", {"id": "18", "kind": "video", "size": 123456},
+                           "/jobs/a", "clip")
+        self.assertEqual(job["expected_size"], 123456)
+        again = jobs.JobStore()
+        self.assertEqual(again.get(job["id"])["expected_size"], 123456,
+                         "a restart must not lose the size the space check needs")

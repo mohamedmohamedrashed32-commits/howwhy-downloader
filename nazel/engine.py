@@ -74,6 +74,9 @@ class Engine:
         self._extract_lock = threading.Lock()
         self._direct = {}  # format id -> {"url", "ext", "headers"} from the fallback path
         self._plain = {}   # format id -> {"url", "headers"} for a direct http(s) stream
+        # url -> {format id -> stream}: a format id repeats across videos, so the
+        # only safe way to read one back is to say which page it came from.
+        self._by_url = {}
         self._share_lock = threading.Lock()
         self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
@@ -236,7 +239,7 @@ class Engine:
                     previous["format_id"] == str(format_id) and previous["state"] == "failed"):
                 shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
 
-    def _streams_for(self, row):
+    def _streams_for(self, row, url=""):
         """The streams this row needs, captured now, keyed by format id.
 
         Read at enqueue time on purpose: the scan's dictionaries hold whatever the
@@ -245,11 +248,13 @@ class Engine:
         merge are captured, because the audio request needs its own.
         """
         streams = {}
+        from_page = self._by_url.get(str(url or "")) or {}
         for key in ("id", "audio_id"):
             format_id = str(row.get(key) or "")
             if not format_id:
                 continue
-            stream = self._plain.get(format_id) or self._direct.get(format_id)
+            stream = (from_page.get(format_id) or self._plain.get(format_id)
+                      or self._direct.get(format_id))
             if stream:
                 streams[format_id] = dict(stream)
         return streams
@@ -271,7 +276,7 @@ class Engine:
             return existing
         folder = config.files_dir() / "jobs" / "pending"
         job = self.job_store.create(url, row, folder, title,
-                                    streams=self._streams_for(row))
+                                    streams=self._streams_for(row, url))
         folder = config.files_dir() / "jobs" / job["id"]
         job = self.job_store.update(job["id"], folder=str(folder))
         self._controls[job["id"]] = {"pause": False, "cancel": False}
@@ -424,13 +429,73 @@ class Engine:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
             removed += 1
-        for job_id in self.job_store.prune():
-            job = self.job_store.get(job_id) or {}
-            folder = Path(str(job.get("folder") or ""))
-            if str(folder) and folder.exists():
+        # Only inside the jobs folder, and only a folder this app made: an empty
+        # or odd "folder" used to resolve to the current directory, and the
+        # current directory on Android is the app's own code.
+        base = (config.files_dir() / "jobs").resolve()
+        for job in self.job_store.prune():
+            raw = str(job.get("folder") or "")
+            if not raw:
+                continue
+            folder = Path(raw).resolve()
+            if folder == base or base not in folder.parents:
+                continue
+            if folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)
                 removed += 1
         return removed
+
+    def enforce_network_gate(self):
+        """Wi-Fi only is not just a rule for starting: when Wi-Fi goes, running work pauses.
+
+        Pausing keeps the .part, so the download continues from where it stopped
+        once Wi-Fi is back; without this it kept spending mobile data.
+        """
+        try:
+            if not settings.get()["wifi_only"]:
+                return 0
+        except Exception as error:
+            log("settings read failed for the network gate: %r" % (error,))
+            return 0
+        if android.on_wifi() is not False:
+            return 0
+        paused = 0
+        for job in self.job_store.list():
+            if job.get("state") != "running":
+                continue
+            try:
+                if self.pause(job["id"]):
+                    paused += 1
+            except Exception as error:
+                log("pause for the network gate failed: %r" % (error,))
+        if paused:
+            log("Wi-Fi only: paused %d running download(s)" % paused)
+        return paused
+
+    NETWORK_RESUME_BACKOFF_SECONDS = 30.0
+
+    def resume_after_network(self, now=None):
+        """Start one download the network cut, once the network is back.
+
+        One at a time, and only after a wait: the attempt is its own probe, so a
+        network that is still down costs one failed connection, not a loop.
+        """
+        if android.online() is not True:
+            return 0
+        moment = time.time() if now is None else now
+        waiting = [job for job in self.job_store.list()
+                   if job.get("state") == "paused" and job.get("paused_for_network")]
+        waiting.sort(key=lambda job: job.get("updated_at") or 0)
+        for job in waiting:
+            if moment - (job.get("updated_at") or 0) < self.NETWORK_RESUME_BACKOFF_SECONDS:
+                continue
+            try:
+                if self.resume(job["id"]):
+                    log("network is back: resuming %s" % job["id"])
+                    return 1
+            except Exception as error:
+                log("resume after the network failed: %r" % (error,))
+        return 0
 
     def pump_gate(self):
         """Let a job that was waiting for Wi-Fi start now that it is back."""

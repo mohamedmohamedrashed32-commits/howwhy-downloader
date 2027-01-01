@@ -13,6 +13,7 @@ gives the queue a real resumable transfer instead of a second failure.
 import hashlib
 import json
 import re
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -141,7 +142,20 @@ def download(url, target, headers=None, progress=None, timeout=TIMEOUT):
     request = urllib.request.Request(url, headers=cookies.with_cookies(headers or HEADERS, url))
     if start:
         request.add_header("Range", "bytes=%d-" % start)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    try:
+        response = urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        if error.code == 416 and start:
+            # The .part already holds the whole file and never got renamed, so a
+            # range past its end can never be satisfied: start again from nothing
+            # instead of failing this and every later attempt.
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            return download(url, target, headers, progress, timeout)
+        raise
+    with response:
         resumed = start and getattr(response, "status", 200) == 206
         if not resumed:
             start = 0

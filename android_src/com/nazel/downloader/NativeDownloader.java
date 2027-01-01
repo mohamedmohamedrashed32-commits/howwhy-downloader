@@ -55,6 +55,7 @@ public final class NativeDownloader {
     private String url = "";
     private String userAgent = "";
     private String referer = "";
+    private String cookie = "";
     private String tag = "";
     private boolean ranged = false;
 
@@ -120,7 +121,7 @@ public final class NativeDownloader {
      * @return true only when the whole file is on disk under {@code path}.
      */
     public boolean start(String url, String path, String userAgent, String referer) {
-        return start(url, path, userAgent, referer, "");
+        return start(url, path, userAgent, referer, "", "");
     }
 
     /**
@@ -130,6 +131,16 @@ public final class NativeDownloader {
      */
     public boolean start(String url, String path, String userAgent, String referer,
                          String statePath) {
+        return start(url, path, userAgent, referer, "", statePath);
+    }
+
+    /**
+     * The same transfer, with the page's cookies: a host that only serves a
+     * logged-in visitor answers 403 without them, and the page that chose the
+     * quality had them all along.
+     */
+    public boolean start(String url, String path, String userAgent, String referer,
+                         String cookie, String statePath) {
         if (running) {
             fail("التحميل شغال بالفعل");
             return false;
@@ -143,6 +154,7 @@ public final class NativeDownloader {
         this.url = url == null ? "" : url;
         this.userAgent = userAgent == null ? "" : userAgent;
         this.referer = referer == null ? "" : referer;
+        this.cookie = cookie == null ? "" : cookie;
         partFile = new File(path + ".part");
         stateFile = (statePath == null || statePath.isEmpty())
                 ? new File(path + ".part.state") : new File(statePath);
@@ -401,11 +413,21 @@ public final class NativeDownloader {
                     return;
                 }
                 file = new RandomAccessFile(partFile, "rw");
-                if (segment.end < 0L) {
-                    // No range: the server sends the whole file from its start,
-                    // so this attempt writes from the start too. A file longer
-                    // than the bytes already counted (an older build preallocated
-                    // it) is cut back first, or the result would carry its tail.
+                if (!ranged) {
+                    // A server that cannot resume sends the file from its first
+                    // byte on every request. Writing that after the old part kept
+                    // the old bytes and appended a second copy of the whole file;
+                    // start over instead, or the result is corrupt.
+                    downloaded.addAndGet(-segment.done);
+                    segment.done = 0L;
+                    segment.end = -1L;
+                    file.setLength(0L);
+                } else if (segment.end < 0L) {
+                    // No length either: the server sends the whole file from its
+                    // start, so this attempt writes from the start too. A file
+                    // longer than the bytes already counted (an older build
+                    // preallocated it) is cut back first, or the result would
+                    // carry its tail.
                     if (segment.done <= 0L || file.length() > segment.start + segment.done) {
                         file.setLength(Math.max(0L, segment.start + segment.done));
                     }
@@ -550,6 +572,9 @@ public final class NativeDownloader {
         if (!referer.isEmpty()) {
             connection.setRequestProperty("Referer", referer);
         }
+        if (!cookie.isEmpty()) {
+            connection.setRequestProperty("Cookie", cookie);
+        }
         return connection;
     }
 
@@ -621,10 +646,57 @@ public final class NativeDownloader {
             return true;
         }
         String before = endpoint(saved);
-        if (before.isEmpty() || !before.equals(endpoint(url))) {
+        String now = endpoint(url);
+        if (before.isEmpty() || now.isEmpty()) {
             return false;
         }
+        if (!before.equals(now)) {
+            // googlevideo hands the same file back from another server, so the
+            // host is the one part of the endpoint that means nothing there: the
+            // identity is the itag and the content length.
+            String wasFile = googleVideoId(saved);
+            if (wasFile.isEmpty() || !wasFile.equals(googleVideoId(url))) {
+                return false;
+            }
+        }
         return !"-".equals(tag);
+    }
+
+    /**
+     * "itag|clen" for a googlevideo URL, empty for anything else.
+     *
+     * <p>A fresh signature from the same page keeps both, and a different file
+     * cannot: the itag names the quality and clen the byte count.
+     */
+    private static String googleVideoId(String value) {
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            String host = uri.getHost();
+            if (host == null || !(host.equals("googlevideo.com") || host.endsWith(".googlevideo.com"))) {
+                return "";
+            }
+            String query = uri.getQuery();
+            if (query == null) {
+                return "";
+            }
+            String itag = "";
+            String clen = "";
+            for (String part : query.split("&")) {
+                int equals = part.indexOf('=');
+                if (equals <= 0) {
+                    continue;
+                }
+                String name = part.substring(0, equals);
+                if (name.equals("itag")) {
+                    itag = part.substring(equals + 1);
+                } else if (name.equals("clen")) {
+                    clen = part.substring(equals + 1);
+                }
+            }
+            return (itag.isEmpty() && clen.isEmpty()) ? "" : itag + "|" + clen;
+        } catch (Exception invalid) {
+            return "";
+        }
     }
 
     /** Host and path of a URL: the parts a fresh signature does not change. */

@@ -31,8 +31,9 @@ class FakeJob:
         self.calls = []
         self.target = ""
 
-    def start(self, url, target, user_agent, referer, state_path=""):
+    def start(self, url, target, user_agent, referer, cookie="", state_path=""):
         self.calls.append(("start", url, target, user_agent, referer))
+        self.cookie = cookie
         self.state_path = state_path
         self.target = target
         if self.work:
@@ -61,6 +62,17 @@ class FakeJob:
     def cancel(self):
         self.calls.append(("cancel",))
 
+
+    def test_the_page_cookies_reach_the_native_transfer(self):
+        job = FakeJob()
+        with mock.patch.object(native.android, "app_instance", return_value=job), \
+                mock.patch.object(native.android, "detach_thread"):
+            native.download("https://cdn.example.com/137.mp4", str(self.home / "clip.mp4"),
+                            headers={"User-Agent": "UA/1.0",
+                                     "Referer": "https://example.com/",
+                                     "Cookie": "SID=abc; HSID=def"})
+        self.assertEqual(job.cookie, "SID=abc; HSID=def",
+                         "a login-only host answers 403 without the page's cookies")
 
 class NativeTest(TempHomeTest):
     def install(self, job):
