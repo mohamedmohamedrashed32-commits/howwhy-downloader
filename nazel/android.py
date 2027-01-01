@@ -132,10 +132,17 @@ def run_on_main(call, timeout=8.0):
         if mine:
             log("main thread did not answer in %.0fs; running the call here" % timeout)
             return call()
-        finished.wait(timeout)
+        # The pump claimed it at the last moment. Give it the same time again,
+        # and if it still has not finished, say so: returning None here would
+        # hand the caller a silent empty answer for a call that may have run.
+        if not finished.wait(timeout):
+            log("main thread took the call and did not finish within %.0fs" % (timeout * 2))
+            raise OSError("main thread took the call and did not finish")
     if "error" in box:
         raise box["error"]
-    return box.get("value")
+    if "value" not in box:
+        raise OSError("the main thread returned nothing for the call")
+    return box["value"]
 
 
 def pump_main():

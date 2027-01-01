@@ -94,6 +94,19 @@ class AndroidTest(TempHomeTest):
         self.assertEqual(answer["value"], "ran here")
         self.assertLess(time.monotonic() - started, 2)
 
+    def test_a_claimed_call_that_never_finishes_raises_instead_of_returning_none(self):
+        # A silent None would look like a successful Java call that did nothing.
+        self.java()
+        android._main_thread = -1
+
+        def pump_once():
+            call = android._main_calls.get(timeout=5)
+            threading.Thread(target=call, daemon=True).start()  # claims it, then hangs
+
+        threading.Thread(target=pump_once, daemon=True).start()
+        with self.assertRaises(OSError):
+            android.run_on_main(lambda: time.sleep(5), timeout=0.2)
+
     def test_the_call_runs_once_even_when_the_pump_wins_the_race(self):
         self.java()
         android._main_thread = -1
