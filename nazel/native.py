@@ -10,6 +10,7 @@ import threading
 import time
 
 from . import android, config
+from .transfer import CancelRequested, PauseRequested
 from .logs import log, log_exception
 
 POLL_SECONDS = 0.2
@@ -76,9 +77,9 @@ def download(url, target, headers=None, progress=None, control=None, state_path=
     if outcome["error"]:
         raise OSError(outcome["error"])
     if control and control.get("cancel"):
-        raise OSError("اتلغى التحميل")
+        raise CancelRequested()
     if control and control.get("pause"):
-        raise OSError("اتوقف مؤقتًا")
+        raise PauseRequested()
     if not outcome["ok"]:
         message = ""
         try:

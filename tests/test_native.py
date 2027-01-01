@@ -99,17 +99,29 @@ class NativeTest(TempHomeTest):
         self.assertIn("RuntimeError", str(caught.exception))
         self.assertIn("no such class", str(caught.exception))
 
-    def test_a_pause_is_not_reported_as_a_failure(self):
+    def test_a_pause_raises_the_pause_signal_not_a_failure(self):
+        from nazel.transfer import PauseRequested
         job = FakeJob(written=10, total=1000, work_seconds=0.3)
         control = {"pause": False, "cancel": False}
         with self.install(job):
             timer = threading.Timer(0.1, lambda: control.update(pause=True))
             timer.start()
             self.addCleanup(timer.cancel)
-            with self.assertRaises(OSError) as caught:
+            with self.assertRaises(PauseRequested):
                 native.download("https://cdn/x.mp4", self.target(), control=control)
-        self.assertEqual(str(caught.exception), "اتوقف مؤقتًا")
         self.assertIn(("pause",), job.calls)
+
+    def test_a_cancel_raises_the_cancel_signal_not_a_failure(self):
+        from nazel.transfer import CancelRequested
+        job = FakeJob(written=10, total=1000, work_seconds=0.3)
+        control = {"pause": False, "cancel": False}
+        with self.install(job):
+            timer = threading.Timer(0.1, lambda: control.update(cancel=True))
+            timer.start()
+            self.addCleanup(timer.cancel)
+            with self.assertRaises(CancelRequested):
+                native.download("https://cdn/x.mp4", self.target(), control=control)
+        self.assertIn(("cancel",), job.calls)
 
     def test_the_class_is_resolved_before_the_worker_starts(self):
         seen = {}
