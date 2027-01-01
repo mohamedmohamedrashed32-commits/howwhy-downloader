@@ -250,7 +250,10 @@ public final class NativeDownloader {
         if (folder != null && !folder.isDirectory()) {
             folder.mkdirs();
         }
-        if (total > 0L) {
+        // Only a ranged transfer may preallocate: its workers write at offsets.
+        // Without ranges the bytes arrive in order, and a file already sized to
+        // total would be written after its own zeros, doubling it.
+        if (ranged && total > 0L) {
             RandomAccessFile file = new RandomAccessFile(partFile, "rw");
             try {
                 if (file.length() != total) {
@@ -398,11 +401,16 @@ public final class NativeDownloader {
                     return;
                 }
                 file = new RandomAccessFile(partFile, "rw");
-                if (segment.end >= 0L) {
-                    file.seek(segment.start + segment.done);
-                } else {
-                    file.seek(file.length());
+                if (segment.end < 0L) {
+                    // No range: the server sends the whole file from its start,
+                    // so this attempt writes from the start too. A file longer
+                    // than the bytes already counted (an older build preallocated
+                    // it) is cut back first, or the result would carry its tail.
+                    if (segment.done <= 0L || file.length() > segment.start + segment.done) {
+                        file.setLength(Math.max(0L, segment.start + segment.done));
+                    }
                 }
+                file.seek(segment.start + segment.done);
                 InputStream stream = connection.getInputStream();
                 byte[] buffer = new byte[BUFFER_BYTES];
                 long since = System.currentTimeMillis();
@@ -435,7 +443,15 @@ public final class NativeDownloader {
                     }
                 }
                 saveState();
-                if (segment.end < 0L || segment.done >= segment.length()) {
+                if (segment.end < 0L) {
+                    // The stream ended and nobody said how long it would be:
+                    // what arrived is the file. Without this the segment can
+                    // never be complete and the transfer waits forever.
+                    segment.end = segment.start + segment.done - 1L;
+                    saveState();
+                    return;
+                }
+                if (segment.done >= segment.length()) {
                     return;
                 }
                 attempt++;
