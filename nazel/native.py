@@ -38,12 +38,15 @@ def download(url, target, headers=None, progress=None, control=None, state_path=
     headers = headers or {}
     user_agent = headers.get("User-Agent") or headers.get("user-agent") or USER_AGENT
     referer = headers.get("Referer") or headers.get("referer") or ""
+    # The page's own cookies: the native transfer asked the server for the same
+    # bytes the page would have, and without them a login-only host answers 403.
+    cookie = headers.get("Cookie") or headers.get("cookie") or ""
     outcome = {"ok": False, "error": ""}
 
     def run():
         try:
             outcome["ok"] = bool(job.start(str(url), str(target), user_agent, referer,
-                                           str(state_path or "")))
+                                           cookie, str(state_path or "")))
         except Exception as error:  # pragma: no cover - bridge failure
             outcome["error"] = "%s: %s" % (type(error).__name__, error)
         finally:

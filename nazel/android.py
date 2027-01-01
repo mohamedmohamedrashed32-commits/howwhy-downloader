@@ -563,6 +563,31 @@ def on_wifi():
         return None
 
 
+def online():
+    """True with a network that says it reaches the internet, False without one, None if unsure.
+
+    The difference matters: a download paused by a dropped connection can start
+    again by itself when this says True, and must not be restarted on a guess.
+    """
+    host = _service or _context
+    if not config.IS_ANDROID or host is None:
+        return None
+    try:
+        Context = _autoclass("android.content.Context")
+        NetworkCapabilities = _autoclass("android.net.NetworkCapabilities")
+        manager = host.getSystemService(Context.CONNECTIVITY_SERVICE)
+        network = manager.getActiveNetwork()
+        if network is None:
+            return False
+        capabilities = manager.getNetworkCapabilities(network)
+        if capabilities is None:
+            return None
+        return bool(capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+    except Exception as error:
+        log("network lookup failed: %r" % (error,))
+        return None
+
+
 def acquire_wake_lock():
     """Hold one shared partial wake lock while at least one job is running."""
     global _wake_lock, _wake_lock_refs

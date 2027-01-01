@@ -120,6 +120,20 @@ class ModuleAndYtDlpTest(TempHomeTest):
         self.assertIn("reddit-720p", subject._plain, "the module's plain file is still usable")
         self.assertIn("1080", subject._plain)
 
+    def test_a_page_keeps_its_streams_under_its_own_url(self):
+        from tests.support import FakeYtDlp
+        from nazel import extract
+        subject = self.engine()
+        quick = {"id": "abc123", "title": "A clip", "formats": [
+            {"format_id": "137", "ext": "mp4", "protocol": "https",
+             "url": "https://v.redd.it/abc123/DASH_1080.mp4", "vcodec": "avc1.640028",
+             "acodec": "none", "height": 1080, "filesize": 5242880}]}
+        FakeYtDlp({}).install(self)
+        with mock.patch.object(sites, "extract", return_value=quick):
+            extract.page(subject, URL)
+        self.assertEqual(subject._by_url[URL]["137"]["url"],
+                         "https://v.redd.it/abc123/DASH_1080.mp4")
+
     def test_a_yt_dlp_failure_keeps_the_module_rows_and_says_so(self):
         from tests.support import FakeYtDlp
         from nazel import extract

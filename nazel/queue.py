@@ -104,7 +104,8 @@ class Queue:
             shutil.rmtree(root, ignore_errors=True)
             self.state.say("تم التحميل: " + publish.location_of(target))
         except PauseRequested:
-            self.store.update(job_id, state="paused", error="متوقف مؤقتًا")
+            self.store.update(job_id, state="paused", error="متوقف مؤقتًا",
+                              paused_for_network=False)
             self.set_row(job, state="paused")
             self.state.say("التحميل متوقف مؤقتًا")
         except CancelRequested:
@@ -115,7 +116,10 @@ class Queue:
         except Exception as error:
             log_exception("download failed", error)
             if is_transient_network_error(error):
-                self.store.update(job_id, state="paused", speed=0, error=_short(error))
+                # Kept so the watcher can start it again by itself once the
+                # network is back, instead of waiting for the user.
+                self.store.update(job_id, state="paused", speed=0, error=_short(error),
+                                  paused_for_network=True)
                 self.set_row(job, state="paused")
                 self.state.say("اتقطع الاتصال؛ التحميل محفوظ وتقدر تستكمله.", bad=True)
             else:
@@ -183,10 +187,22 @@ class Queue:
     def resume_locked(self, job_id):
         with self.lock:
             job = self.store.get(job_id)
-            if not job or job["state"] != "paused":
+            if not job:
+                return False
+            if job["state"] == "running":
+                # A resume pressed right after a pause: the worker is still
+                # running until the pause reaches it, so clearing the flag is
+                # the resume. Without this the press was silently dropped.
+                control = self.controls.get(job_id)
+                if control is not None and control.get("pause"):
+                    control["pause"] = False
+                    self.state.say("التحميل رجع يكمل")
+                    return True
+                return False
+            if job["state"] != "paused":
                 return False
             self.controls[job_id] = {"pause": False, "cancel": False}
-            self.store.update(job_id, state="queued", error="")
+            self.store.update(job_id, state="queued", error="", paused_for_network=False)
             self.pending.append(job_id)
             self.set_row(job, state="queued")
             self.state.update(busy=True, status="تمت إضافة التحميل للاستكمال")

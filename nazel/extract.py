@@ -60,7 +60,7 @@ def options(engine, url, **extra):
     return opts
 
 
-def fill_sizes(engine, rows):
+def fill_sizes(engine, rows, url=""):
     """Ask the server for the size of a row that has none.
 
     A row with no size tells the user nothing before a download that may take
@@ -76,7 +76,8 @@ def fill_sizes(engine, rows):
             format_id = str(row.get(key) or "")
             if not format_id:
                 continue
-            stream = engine._plain.get(format_id) or engine._direct.get(format_id)
+            stream = ((engine._by_url.get(str(url or "")) or {}).get(format_id)
+                      or engine._plain.get(format_id) or engine._direct.get(format_id))
             if not stream or not stream.get("url"):
                 continue
             probed += 1
@@ -124,11 +125,15 @@ def page(engine, url):
             seen.add(key)
         merged.append(fmt)
         if key and formats.direct(fmt):
-            engine._plain[str(fmt["format_id"])] = {
+            stream = {
                 "url": fmt["url"],
                 "headers": cookie_jar.with_cookies(fmt.get("http_headers"), fmt["url"]),
                 "id": info.get("id") or quick.get("id") or "",
                 "ext": fmt.get("ext") or "mp4", "via": "native"}
+            engine._plain[str(fmt["format_id"])] = stream
+            # Kept per page as well: the flat map holds whatever the last scan
+            # found, and a format id repeats across videos.
+            engine._by_url.setdefault(url, {})[str(fmt["format_id"])] = dict(stream)
 
     if not merged:
         if failed is not None:
@@ -145,7 +150,7 @@ def page(engine, url):
     }
     rows = formats.build_rows(merged, muxer.available(), result["duration"],
                               settings.get()["default_quality"])
-    return result, fill_sizes(engine, rows)
+    return result, fill_sizes(engine, rows, url)
 
 
 def fallback(engine, url):

@@ -166,6 +166,34 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn('getAbsolutePath() + ".tmp"', delete)
         self.assertIn("temp.renameTo(target)", delete)
 
+    def test_a_server_that_cannot_resume_starts_over(self):
+        # The review's reproduction: 80 KB of a 200 KB file on a server with no
+        # Range support appended the whole file after the old part. A server that
+        # cannot resume has to be downloaded again from its first byte.
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("if (!ranged) {", java)
+        self.assertIn("file.setLength(0L);", java)
+        self.assertIn("downloaded.addAndGet(-segment.done);", java)
+
+    def test_a_googlevideo_url_is_the_same_file_on_another_server(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("googleVideoId", java)
+        self.assertIn('name.equals("itag")', java)
+        self.assertIn('name.equals("clen")', java)
+
+    def test_the_player_only_records_a_position_it_knows(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "PlayerActivity.java").read_text(encoding="utf-8")
+        self.assertIn("if (video != null && prepared) {", java)
+        self.assertIn("rememberPosition(true);", java,
+                      "a user who went back to the start left a real position: zero")
+        self.assertIn("rememberPosition();\n        state.putInt(STATE_POSITION, position);", java)
+
     def test_the_java_side_writes_the_same_log_lines_as_python(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
