@@ -108,7 +108,11 @@ class PlayerActivityPatchTest(unittest.TestCase):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
                 / "ShareActivity.java").read_text(encoding="utf-8")
-        self.assertIn("listening(port)", java)
+        self.assertIn("file.lastModified()", java,
+                      "a stale port.txt is refused by its mtime, not by a socket")
+        self.assertIn("> 5000", java)
+        self.assertNotIn("listening(port)", java,
+                         "a socket on the main thread is NetworkOnMainThreadException")
         self.assertIn("onReceivedError", java)
         self.assertIn("giveUp", java)
         script = (ROOT / "ui" / "share.js").read_text(encoding="utf-8")

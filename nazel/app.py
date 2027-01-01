@@ -3,6 +3,7 @@
 Activity: starts the service, waits for it, points the WebView at it.
 Service:  owns the server and the engine, so downloads survive the activity.
 """
+import os
 import socket
 import threading
 import time
@@ -127,6 +128,19 @@ def serve():
     return running
 
 
+def touch_port_file():
+    """Keep port.txt's mtime fresh: it is how a reader knows the port is alive.
+
+    The file outlives the process that wrote it, so a reader that trusts the
+    number alone dials a dead port. A file touched in the last few seconds is
+    the one signal both sides can agree on without a call between processes.
+    """
+    try:
+        os.utime(config.files_dir() / PORT_FILE, None)
+    except OSError:
+        pass
+
+
 def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
     """Return the service's port once it accepts connections, else 0."""
     deadline = time.monotonic() + timeout
@@ -159,6 +173,7 @@ def run_service():
                 apply_delete_results()
             except OSError:
                 pass
+            touch_port_file()
             time.sleep(0.25)
     threading.Thread(target=watch_notification_commands, daemon=True).start()
     log("service serving on 127.0.0.1:%d" % running.port)

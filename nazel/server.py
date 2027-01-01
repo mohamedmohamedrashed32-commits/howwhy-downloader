@@ -278,7 +278,10 @@ class Handler(BaseHTTPRequestHandler):
                 first, last = match.group(1), match.group(2)
                 if first:
                     start = int(first)
-                    end = int(last) if last else size - 1
+                    # A player that asks for more than the file has must not be
+                    # told a length the file cannot deliver: it would wait for
+                    # bytes that never come and freeze on the last frame.
+                    end = min(int(last) if last else size - 1, size - 1)
                 else:
                     start = max(0, size - int(last))
                 if start >= size or start > end:

@@ -230,6 +230,15 @@ class ServerTest(TempHomeTest):
             self.assertEqual(response.status, 206)
             self.assertEqual(response.headers["Content-Range"], "bytes 100-199/%d" % len(payload))
             self.assertEqual(response.read(), payload[100:200])
+        # A player that asks for more than the file holds must not be promised
+        # a length the file cannot deliver.
+        with self.open("/api/media?id=" + record["id"],
+                       headers={"Range": "bytes=100-999999999"}) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers["Content-Length"], str(len(payload) - 100))
+            self.assertEqual(response.headers["Content-Range"],
+                             "bytes 100-%d/%d" % (len(payload) - 1, len(payload)))
+            self.assertEqual(response.read(), payload[100:])
         self.assert_status(403, "/api/media?id=" + record["id"], cookie=False)
         self.assert_status(404, "/api/media?id=missing")
 

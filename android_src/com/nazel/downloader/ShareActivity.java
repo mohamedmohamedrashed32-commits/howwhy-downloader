@@ -181,10 +181,9 @@ public class ShareActivity extends Activity {
     private void connect() {
         int port = readPort();
         String token = readPrivate("session.token").trim();
-        // port.txt outlives the process that wrote it, so the file is not proof
-        // that anything is listening: ask the socket before loading the page,
-        // and a page that fails to open is retried instead of ending the sheet.
-        if (port > 0 && !token.isEmpty() && !loaded && !loading && listening(port)) {
+        // readPort() already refuses a stale port; a page that fails to open is
+        // retried instead of ending the sheet on a raw error.
+        if (port > 0 && !token.isEmpty() && !loaded && !loading) {
             loading = true;
             String url = "http://127.0.0.1:" + port + "/share?t=" + token
                     + "&u=" + android.net.Uri.encode(sharedUrl);
@@ -202,23 +201,6 @@ public class ShareActivity extends Activity {
         }, 150);
     }
 
-    /** True when something accepts a connection on that loopback port. */
-    private boolean listening(int port) {
-        java.net.Socket socket = new java.net.Socket();
-        try {
-            socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
-            return true;
-        } catch (Exception notYet) {
-            return false;
-        } finally {
-            try {
-                socket.close();
-            } catch (Exception ignored) {
-                // Closing a socket that never opened cannot fail in a way we act on.
-            }
-        }
-    }
-
     private void giveUp() {
         if (statusText != null) {
             statusText.setText("مقدرتش أوصل للتطبيق. افتح نازل وجرب تاني.");
@@ -232,6 +214,15 @@ public class ShareActivity extends Activity {
 
     private int readPort() {
         try {
+            File file = new File(getFilesDir(), "port.txt");
+            // The file outlives the service that wrote it, so the number alone
+            // is not proof of life: the service touches it four times a second,
+            // and only a file touched in the last few seconds is worth dialing.
+            // Reading a timestamp, not connecting: a socket here would be
+            // network work on the main thread.
+            if (System.currentTimeMillis() - file.lastModified() > 5000) {
+                return 0;
+            }
             String text = readPrivate("port.txt").trim();
             return text.isEmpty() ? 0 : Integer.parseInt(text);
         } catch (Exception error) {
