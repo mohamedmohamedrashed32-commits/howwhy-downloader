@@ -95,6 +95,17 @@ class NetworkClassificationTest(unittest.TestCase):
                      "HTTP Error 408: Request Timeout"):
             self.assertTrue(queue.is_transient_network_error(OSError(text)), text)
 
+    def test_a_whole_file_that_cannot_be_merged_stays_permanent(self):
+        from nazel import queue
+        for text in ("مقدرتش أقرا عينة كاملة من الملف",
+                     "إكس بيرجّع صفحاته من غير تسجيل دخول ناقصة. جرّب لينك الفيديو المباشر"):
+            self.assertFalse(queue.is_transient_network_error(OSError(text)), text)
+
+    def test_the_truncated_body_from_the_fallback_pauses(self):
+        from nazel import queue
+        self.assertTrue(queue.is_transient_network_error(
+            OSError("الملف نزل ناقص (1000 من 200000 بايت) ومحفوظ عشان تكمّل")))
+
     def test_a_bad_link_is_still_not_a_network_problem(self):
         from nazel import queue
         self.assertFalse(queue.is_transient_network_error(

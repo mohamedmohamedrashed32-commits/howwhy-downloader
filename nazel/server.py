@@ -301,6 +301,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                end = min(end, start + MAX_STREAM_BYTES - 1)
                 partial = True
             length = max(0, end - start + 1)
             self.send_response(206 if partial else 200)
@@ -517,6 +518,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def state_engine_jobs(engine):
     return engine.list_jobs()
+
+
+# One response holds at most this much of a file: a player that asks for the
+# whole thing gets the first slice with the true range and asks for the rest,
+# so a long download cannot hold the socket that also serves the page.
+MAX_STREAM_BYTES = 8 * 1024 * 1024
 
 
 class Server(ThreadingHTTPServer):
