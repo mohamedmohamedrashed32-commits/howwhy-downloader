@@ -65,6 +65,7 @@ def page(engine, url):
     quick = sites.extract(url)
     if quick and quick.get("formats"):
         info = {"id": quick.get("id") or "", "title": quick.get("title") or "",
+                "duration": int(quick.get("duration") or 0),
                 "formats": quick["formats"]}
         for fmt in quick["formats"]:
             if fmt.get("url") and formats.direct(fmt):
