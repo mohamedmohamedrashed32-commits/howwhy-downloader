@@ -359,6 +359,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"accepted": engine.resume(str(payload.get("id", "")))})
         if path == "/api/jobs/cancel":
             return self._json({"accepted": engine.cancel(str(payload.get("id", "")))})
+        if path == "/api/jobs/retry":
+            return self._json({"accepted": engine.retry(str(payload.get("id", "")))})
+        if path == "/api/jobs/clear":
+            return self._json({"cleared": engine.clear(str(payload.get("id", "")))})
         if path == "/api/cookies":
             return self._json({"saved": cookies.save(engine.state, str(payload.get("text", "")))})
         if path == "/api/cookies/clear":

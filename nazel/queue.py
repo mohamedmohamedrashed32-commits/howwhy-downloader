@@ -193,6 +193,46 @@ class Queue:
             self.state.say("بيتم الإلغاء...", bad=False)
             return True
 
+    def retry(self, job_id):
+        result = self.retry_locked(job_id)
+        self.notify()
+        return result
+
+    def retry_locked(self, job_id):
+        """Run a failed or cancelled job again, keeping whatever it already has.
+
+        The job still holds the URLs it was created with, so a retry needs no
+        new scan, and its folder still holds the .part that makes it a resume.
+        """
+        with self.lock:
+            job = self.store.get(job_id)
+            if not job or job["state"] not in ("failed", "cancelled"):
+                return False
+            self.controls[job_id] = {"pause": False, "cancel": False}
+            self.store.update(job_id, state="queued", percent=0, speed=0, error="")
+            self.set_row(job, state="queued", percent=0)
+            if job_id not in self.pending:
+                self.pending.append(job_id)
+            self.state.update(busy=True, status="بيتم إعادة التحميل...")
+            self.dispatch_locked()
+            return True
+
+    def clear(self, job_id):
+        result = self.clear_locked(job_id)
+        self.notify()
+        return result
+
+    def clear_locked(self, job_id):
+        """Forget a job that is over, so its row leaves the screen."""
+        with self.lock:
+            job = self.store.get(job_id)
+            if not job or job["state"] not in ("failed", "cancelled"):
+                return False
+            self.store.remove(job_id)
+            self.pending[:] = [item for item in self.pending if item != job_id]
+            shutil.rmtree(Path(job.get("folder") or ""), ignore_errors=True)
+            return True
+
     def cancel_all(self):
         """Cancel queued and active transfers, used by the notification action."""
         with self.lock:

@@ -220,6 +220,7 @@
       var state = item.getAttribute('data-state');
       if (!id) { return; }
       if (state === 'paused') { post('/api/jobs/resume', {id: id}).then(refreshAll); }
+      else if (state === 'failed') { post('/api/jobs/retry', {id: id}).then(refreshAll); }
       else if (state === 'running' || state === 'queued') { post('/api/jobs/pause', {id: id}).then(refreshAll); }
     });
     var cancel = element('button', 'nz-x-btn', item);
@@ -228,7 +229,13 @@
     cancel.appendChild(svgIcon(['M18 6 6 18M6 6l12 12']));
     cancel.addEventListener('click', function () {
       var id = item.getAttribute('data-job');
+      var state = item.getAttribute('data-state');
       if (!id) { return; }
+      // A row that is already over is cleared; a live one is cancelled.
+      if (state === 'failed' || state === 'cancelled') {
+        post('/api/jobs/clear', {id: id}).then(function () { refreshAll(); });
+        return;
+      }
       post('/api/jobs/cancel', {id: id}).then(function () { refreshAll(); });
     });
     return item;
@@ -254,14 +261,22 @@
     if (job.state === 'failed' && job.error) { bits.push(String(job.error)); }
     setText(item.querySelector('.nz-row-meta'), bits.join(' · '));
     var go = item.querySelector('.go');
+    var retryable = job.state === 'failed';
     setText(go, job.state === 'paused' ? 'استكمال' :
-      (job.state === 'running' || job.state === 'queued' ? 'إيقاف' : '—'));
-    go.className = 'nz-pill ' + (job.state === 'paused' ? 'warn' : 'solid') + ' go';
-    go.disabled = !(job.state === 'paused' || job.state === 'running' || job.state === 'queued');
-    // A finished or failed job has no action left but to clear the row.
+      (retryable ? 'إعادة' :
+        (job.state === 'running' || job.state === 'queued' ? 'إيقاف' : '—')));
+    go.className = 'nz-pill ' + (job.state === 'paused' || retryable ? 'warn' : 'solid') + ' go';
+    go.disabled = !(job.state === 'paused' || retryable ||
+      job.state === 'running' || job.state === 'queued');
+    // A failed row offers a retry; a cancelled one offers only the clear button.
     go.classList.toggle('hidden', go.disabled);
     var cancel = item.querySelector('.nz-x-btn');
-    if (cancel) { cancel.classList.toggle('hidden', go.disabled); }
+    if (cancel) {
+      // A row that is over keeps the button, which clears it instead of cancelling.
+      var over = job.state === 'failed' || job.state === 'cancelled';
+      cancel.classList.toggle('hidden', job.state === 'done');
+      cancel.setAttribute('aria-label', over ? 'مسح الصف' : 'إلغاء التحميل');
+    }
   }
 
   function renderJobs() {

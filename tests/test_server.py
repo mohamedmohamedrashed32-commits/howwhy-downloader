@@ -33,6 +33,12 @@ class ServerTest(TempHomeTest):
     def post(self, path, payload):
         return json.load(self.open(path, data=json.dumps(payload).encode()))
 
+    def test_a_finished_row_can_be_retried_or_cleared_through_the_api(self):
+        self.assertEqual(self.post("/api/jobs/retry", {"id": "nope"}),
+                         {"accepted": False})
+        self.assertEqual(self.post("/api/jobs/clear", {"id": "nope"}),
+                         {"cleared": False})
+
     def assert_status(self, code, path, **kwargs):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.open(path, **kwargs)

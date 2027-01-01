@@ -94,6 +94,16 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("Theme.Black.NoTitleBar.Fullscreen", source)
         self.assertIn('android:exported=\\"false\\"', source)
 
+    def test_a_finished_row_has_a_button_on_the_downloads_screen(self):
+        from tests.support import ROOT
+        source = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/api/jobs/retry", source)
+        self.assertIn("/api/jobs/clear", source)
+        self.assertIn("إعادة", source)
+        self.assertIn("var retryable = job.state === 'failed'", source)
+        self.assertIn("cancel.classList.toggle('hidden', job.state === 'done')", source,
+                      "a failed or cancelled row keeps the button that clears it")
+
     def test_the_share_sheet_retries_before_it_gives_up(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"

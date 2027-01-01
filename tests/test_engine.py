@@ -13,6 +13,54 @@ from nazel.state import State
 URL = "https://example.com/v"
 
 
+class RetryAndClearTest(TempHomeTest):
+    """A row that is over has to leave the screen, and a failed one can run again."""
+
+    def engine(self):
+        from nazel import engine as engine_module
+        subject = engine_module.Engine(State())
+        subject.runner.start_job = lambda job_id: None  # no worker thread here
+        return subject
+
+    def job(self, subject, state):
+        from nazel import config
+        folder = config.files_dir() / "jobs" / "pending"
+        folder.mkdir(parents=True, exist_ok=True)
+        job = subject.job_store.create("https://example.com/v",
+                                       {"id": "18", "kind": "video"}, folder, "clip")
+        subject.job_store.update(job["id"], state=state)
+        return job["id"]
+
+    def test_a_failed_job_goes_back_on_the_queue(self):
+        subject = self.engine()
+        job_id = self.job(subject, "failed")
+        self.assertTrue(subject.retry(job_id))
+        # dispatch takes it straight out of the queue and marks it running; the
+        # worker is stubbed here, so nothing is transferred.
+        self.assertNotEqual(subject.job_store.get(job_id)["state"], "failed")
+        self.assertIn(job_id, subject.runner.pending + list(subject.runner.active))
+
+    def test_a_failed_job_can_be_cleared(self):
+        subject = self.engine()
+        job_id = self.job(subject, "failed")
+        self.assertTrue(subject.clear(job_id))
+        self.assertIsNone(subject.job_store.get(job_id))
+        self.assertEqual(subject.job_store.list(), [])
+
+    def test_a_cancelled_job_can_be_cleared_too(self):
+        subject = self.engine()
+        job_id = self.job(subject, "cancelled")
+        self.assertTrue(subject.clear(job_id))
+        self.assertIsNone(subject.job_store.get(job_id))
+
+    def test_a_live_job_is_neither_retried_nor_cleared(self):
+        subject = self.engine()
+        job_id = self.job(subject, "running")
+        self.assertFalse(subject.retry(job_id))
+        self.assertFalse(subject.clear(job_id))
+        self.assertIsNotNone(subject.job_store.get(job_id))
+
+
 class EngineTest(TempHomeTest):
     def make(self, **fake):
         self.ytdlp = FakeYtDlp(**fake).install(self)

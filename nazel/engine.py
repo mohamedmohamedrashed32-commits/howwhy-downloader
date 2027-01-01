@@ -433,6 +433,12 @@ class Engine:
     def _resume_locked(self, job_id):
         return self.runner.resume_locked(job_id)
 
+    def retry(self, job_id):
+        return self.runner.retry(job_id)
+
+    def clear(self, job_id):
+        return self.runner.clear(job_id)
+
     def cancel(self, job_id):
         return self.runner.cancel(job_id)
 
