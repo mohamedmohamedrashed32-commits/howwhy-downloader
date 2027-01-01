@@ -252,4 +252,7 @@ def is_transient_network_error(error):
     return any(token in message for token in (
         "timed out", "timeout", "connection", "network", "dns",
         "temporary failure", "name resolution", "unreachable", "broken pipe",
+        # A body that stopped short is a cut connection, not a bad link: the
+        # job pauses with its .part instead of failing and losing the bytes.
+        "incomplete", "ناقص",
     ))

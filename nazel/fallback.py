@@ -25,7 +25,10 @@ USER_AGENT = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
 MAX_PAGE_BYTES = 3 * 1024 * 1024
 TIMEOUT = 10
 CHUNK = 64 * 1024
-HEADERS = {"User-Agent": USER_AGENT, "Accept-Language": "ar,en;q=0.8"}
+HEADERS = {"User-Agent": USER_AGENT, "Accept-Language": "ar,en;q=0.8",
+           # A gzipped body would make a complete file look short, and the size
+           # we compare against is the identity length.
+           "Accept-Encoding": "identity"}
 
 TITLE = re.compile(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']{1,300})', re.I)
 TITLE_ALT = re.compile(r"<title[^>]*>([^<]{1,300})</title>", re.I)
@@ -153,5 +156,10 @@ def download(url, target, headers=None, progress=None, timeout=TIMEOUT):
                 done += len(block)
                 if progress is not None:
                     progress(done, total)
+    if total and done < total:
+        # The server promised `total` and closed early. The .part stays so the
+        # next attempt resumes instead of starting over, and the caller sees a
+        # failure rather than a short file published as a finished download.
+        raise OSError("الملف نزل ناقص (%d من %d بايت) ومحفوظ عشان تكمّل" % (done, total))
     part.replace(target)
     return target

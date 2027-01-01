@@ -62,6 +62,62 @@ class SizeProbeTest(unittest.TestCase):
         self.assertEqual(probe.call_args[0][0], "https://cdn.example/v.mp4")
 
 
+class TruncatedBodyTest(TempHomeTest):
+    """A body that stops short is a failure, and its .part is what resumes."""
+
+    def serve(self, total, sent, honour_range=False):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                start = 0
+                header = self.headers.get("Range") or ""
+                if honour_range and header.startswith("bytes="):
+                    start = int(header.split("=", 1)[1].split("-", 1)[0] or 0)
+                body = b"x" * max(0, total - start)
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(body)))
+                if start:
+                    self.send_header("Content-Range", "bytes %d-%d/%d"
+                                     % (start, total - 1, total))
+                self.send_header("Content-Type", "video/mp4")
+                self.end_headers()
+                self.wfile.write(body[:sent])
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d/v.mp4" % server.server_port
+
+    def test_a_short_body_is_a_failure_and_leaves_no_finished_file(self):
+        from nazel import fallback
+        url = self.serve(total=200000, sent=1000)
+        target = self.home / "out" / "clip.mp4"
+        with self.assertRaises(OSError) as caught:
+            fallback.download(url, target, timeout=5)
+        self.assertIn("ناقص", str(caught.exception), "the failure has to say what happened")
+        self.assertFalse(target.exists(), "a short file was published as finished")
+        part = target.with_name(target.name + ".part")
+        self.assertTrue(part.exists(), "the bytes that did arrive were thrown away")
+        self.assertGreater(part.stat().st_size, 0)
+
+    def test_a_complete_body_is_published(self):
+        from nazel import fallback
+        url = self.serve(total=4096, sent=4096)
+        target = self.home / "out" / "clip.mp4"
+        fallback.download(url, target, timeout=5)
+        self.assertEqual(target.stat().st_size, 4096)
+        self.assertFalse(target.with_name(target.name + ".part").exists())
+
+    def test_the_short_body_is_worth_another_attempt(self):
+        from nazel import queue
+        self.assertTrue(queue.is_transient_network_error(
+            OSError("الملف نزل ناقص (1000 من 200000 بايت) ومحفوظ عشان تكمّل")))
+
+
 class SearchTest(unittest.TestCase):
     def test_search_reads_the_video_the_page_advertises(self):
         with mock.patch.object(fallback, "fetch_page", return_value=PAGE):
