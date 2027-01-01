@@ -39,7 +39,7 @@ def main():
         print("quickjs: no NDK found, skipping (yt-dlp keeps its own path)")
         return 0
     toolchain = root / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
-    cc = toolchain / "aarch64-linux-android%s-clang" % API
+    cc = toolchain / ("aarch64-linux-android%s-clang" % API)
     if not cc.is_file():
         print("quickjs: no arm64 clang at %s, skipping" % cc)
         return 0
