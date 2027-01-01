@@ -66,7 +66,8 @@ class Engine:
             store=self.job_store, state=self.state, lock=self._lock,
             pending=self._queue, active=self._active, controls=self._controls,
             start_job=self._start_worker, aggregate=self._aggregate_from_active,
-            scanning=lambda: self._scan_running)
+            scanning=lambda: self._scan_running, produce=self._produce,
+            notify=self.sync_notifications)
 
         self._scan_running = False
         self._scan_epoch = 0
@@ -393,31 +394,31 @@ class Engine:
         return queue.is_transient_network_error(error)
 
     def _run_job(self, job_id):
-        return queue.run_job(self, job_id)
+        return self.runner.run_job(job_id)
 
     def pause(self, job_id):
-        return queue.pause(self, job_id)
+        return self.runner.pause(job_id)
 
     def _pause_locked(self, job_id):
-        return queue.pause_locked(self, job_id)
+        return self.runner.pause_locked(job_id)
 
     def resume(self, job_id):
-        return queue.resume(self, job_id)
+        return self.runner.resume(job_id)
 
     def _resume_locked(self, job_id):
-        return queue.resume_locked(self, job_id)
+        return self.runner.resume_locked(job_id)
 
     def cancel(self, job_id):
-        return queue.cancel(self, job_id)
+        return self.runner.cancel(job_id)
 
     def _cancel_locked(self, job_id):
-        return queue.cancel_locked(self, job_id)
+        return self.runner.cancel_locked(job_id)
 
     def cancel_all(self):
-        return queue.cancel_all(self)
+        return self.runner.cancel_all()
 
     def list_jobs(self):
-        return queue.list_jobs(self)
+        return self.runner.list_jobs()
 
     def _produce(self, url, row, root, job_id=None, control=None, name=""):
         return queue.produce(self, url, row, root, job_id, control, name)
