@@ -66,7 +66,8 @@ class Engine:
             pending=self._queue, active=self._active, controls=self._controls,
             start_job=self._start_worker, aggregate=self._aggregate_from_active,
             scanning=lambda: self._scan_running, fetch=self._fetch,
-            merge_lock=self._merge_lock, notify=self.sync_notifications)
+            merge_lock=self._merge_lock, notify=self.sync_notifications,
+            gate=self._network_gate)
 
         self._scan_running = False
         self._scan_epoch = 0
@@ -384,6 +385,25 @@ class Engine:
     _expired_url = staticmethod(expired_url)
     sniff_container = staticmethod(sniff_container)
     _ensure_media = staticmethod(ensure_media)
+
+    def _network_gate(self):
+        """True when a queued download may not start right now.
+
+        Wi-Fi only is a setting, so a download waits for Wi-Fi instead of eating
+        the user's data. A lookup that cannot answer does not block anything.
+        """
+        try:
+            if not settings.get()["wifi_only"]:
+                return False
+        except Exception as error:
+            log("settings read failed for the network gate: %r" % (error,))
+            return False
+        return android.on_wifi() is False
+
+    def pump_gate(self):
+        """Let a job that was waiting for Wi-Fi start now that it is back."""
+        with self._lock:
+            self._dispatch_locked()
 
     def _start_worker(self, job_id):
         """Start one worker thread for a job the runner has just marked running."""

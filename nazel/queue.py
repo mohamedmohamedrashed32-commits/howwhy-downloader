@@ -25,7 +25,8 @@ class Queue:
     """
 
     def __init__(self, store, state, lock, pending, active, controls,
-                 start_job, aggregate, scanning, fetch, merge_lock, notify):
+                 start_job, aggregate, scanning, fetch, merge_lock, notify,
+                 gate=None):
         self.store = store
         self.state = state
         self.lock = lock
@@ -38,6 +39,7 @@ class Queue:
         self.fetch = fetch
         self.merge_lock = merge_lock
         self.notify = notify
+        self.gate = gate or (lambda: False)
 
     def find_row(self, job):
         """The visible row this job owns, or None once it is no longer shown."""
@@ -59,6 +61,12 @@ class Queue:
         return True
 
     def dispatch_locked(self):
+        if self.pending and self.gate():
+            # The jobs stay queued: nothing is lost, and the next pump starts
+            # them the moment the gate opens.
+            self.state.update(progress=self.aggregate(),
+                              busy=bool(self.scanning() or self.active or self.pending))
+            return
         while self.pending and len(self.active) < settings.get()["max_workers"]:
             job_id = self.pending.pop(0)
             job = self.store.get(job_id)

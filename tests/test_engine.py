@@ -13,6 +13,68 @@ from nazel.state import State
 URL = "https://example.com/v"
 
 
+class WifiOnlyGateTest(TempHomeTest):
+    """Wi-Fi only is a setting, and it must not lose a job it holds back."""
+
+    def engine(self, wifi):
+        from nazel import engine as engine_module
+        subject = engine_module.Engine(State())
+        subject.runner.start_job = lambda job_id: None
+        patcher = mock.patch.object(engine_module.android, "on_wifi", return_value=wifi)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return subject
+
+    def queued(self, subject):
+        from nazel import config
+        folder = config.files_dir() / "jobs" / "pending"
+        folder.mkdir(parents=True, exist_ok=True)
+        job = subject.job_store.create("https://example.com/v",
+                                       {"id": "18", "kind": "video"}, folder, "clip")
+        subject.job_store.update(job["id"], state="queued")
+        with subject._lock:
+            subject._queue.append(job["id"])
+        return job["id"]
+
+    def test_a_download_waits_for_wifi_when_the_setting_is_on(self):
+        from nazel import settings
+        settings.update(wifi_only=True)
+        subject = self.engine(wifi=False)
+        job_id = self.queued(subject)
+        with subject._lock:
+            subject._dispatch_locked()
+        self.assertEqual(subject.job_store.get(job_id)["state"], "queued")
+        self.assertIn(job_id, subject._queue, "a held-back job stays in the queue")
+
+    def test_it_starts_as_soon_as_wifi_is_back(self):
+        from nazel import settings
+        settings.update(wifi_only=True)
+        subject = self.engine(wifi=True)
+        job_id = self.queued(subject)
+        with subject._lock:
+            subject._dispatch_locked()
+        self.assertNotEqual(subject.job_store.get(job_id)["state"], "queued")
+
+    def test_mobile_data_is_fine_when_the_setting_is_off(self):
+        from nazel import settings
+        settings.update(wifi_only=False)
+        subject = self.engine(wifi=False)
+        job_id = self.queued(subject)
+        with subject._lock:
+            subject._dispatch_locked()
+        self.assertNotEqual(subject.job_store.get(job_id)["state"], "queued")
+
+    def test_an_unknown_network_does_not_hold_anything_back(self):
+        from nazel import settings
+        settings.update(wifi_only=True)
+        subject = self.engine(wifi=None)
+        job_id = self.queued(subject)
+        with subject._lock:
+            subject._dispatch_locked()
+        self.assertNotEqual(subject.job_store.get(job_id)["state"], "queued",
+                            "a failed lookup must not stop the download")
+
+
 class RetryAndClearTest(TempHomeTest):
     """A row that is over has to leave the screen, and a failed one can run again."""
 

@@ -538,6 +538,31 @@ class _WakeLease:
         self.released = False
 
 
+def on_wifi():
+    """True on Wi-Fi, False on anything else, None when it cannot be told.
+
+    None is not False on purpose: a setting that pauses downloads must not pause
+    them because a lookup failed.
+    """
+    host = _service or _context
+    if not config.IS_ANDROID or host is None:
+        return None
+    try:
+        Context = _autoclass("android.content.Context")
+        NetworkCapabilities = _autoclass("android.net.NetworkCapabilities")
+        manager = host.getSystemService(Context.CONNECTIVITY_SERVICE)
+        network = manager.getActiveNetwork()
+        if network is None:
+            return False
+        capabilities = manager.getNetworkCapabilities(network)
+        if capabilities is None:
+            return None
+        return bool(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+    except Exception as error:
+        log("network type lookup failed: %r" % (error,))
+        return None
+
+
 def acquire_wake_lock():
     """Hold one shared partial wake lock while at least one job is running."""
     global _wake_lock, _wake_lock_refs

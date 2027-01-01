@@ -167,6 +167,7 @@ def run_service():
     android.post_notification("جاهز للتحميل")
     running = serve()
     def watch_notification_commands():
+        ticks = 0
         while True:
             try:
                 apply_notification_commands(running.engine)
@@ -178,6 +179,13 @@ def run_service():
                 # notification button stopped working with nothing in the log.
                 log_exception("notification command watcher", error)
             touch_port_file()
+            # Wi-Fi only: a job waiting for the network starts when it returns.
+            ticks += 1
+            if ticks % 8 == 0:
+                try:
+                    running.engine.pump_gate()
+                except Exception as error:
+                    log_exception("queue gate", error)
             time.sleep(0.25)
     threading.Thread(target=watch_notification_commands, daemon=True).start()
     log("service serving on 127.0.0.1:%d" % running.port)
