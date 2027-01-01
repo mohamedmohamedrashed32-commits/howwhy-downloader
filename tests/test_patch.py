@@ -208,6 +208,21 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("if (!temp.renameTo(stateFile)) {", java)
         self.assertNotIn("if (stateFile.exists()) {\n                stateFile.delete();\n            }\n            if (!temp.renameTo(stateFile))", java)
 
+    def test_cancel_drops_every_open_connection(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("newSetFromMap", java)
+        self.assertIn("live.add(connection);", java)
+        self.assertIn("live.remove(connection);", java)
+        self.assertIn("for (HttpURLConnection open :", java)
+
+    def test_an_old_version_state_is_not_refused_for_its_missing_count(self):
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertIn("if (!migrated && savedCount != saved.size()) {", java)
+
     def test_cancel_drops_the_live_connection(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"

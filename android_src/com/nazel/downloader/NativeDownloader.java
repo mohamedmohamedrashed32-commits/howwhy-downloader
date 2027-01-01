@@ -49,7 +49,11 @@ public final class NativeDownloader {
     private volatile long total = -1L;
     private volatile String error = "";
     private volatile boolean pauseRequested = false;
-    private volatile HttpURLConnection live = null;
+    // One per segment worker: a cancel has to drop all of them, and the first
+    // worker to finish must not clear the handle the others are still using.
+    private final java.util.Set<HttpURLConnection> live =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
     private volatile boolean cancelRequested = false;
     private volatile boolean running = false;
 
@@ -94,9 +98,9 @@ public final class NativeDownloader {
         cancelRequested = true;
         pauseRequested = false;
         // Without this the cancel waits for the transfer: the flag is only read
-        // between reads, and a stalled connection never gives one.
-        HttpURLConnection open = live;
-        if (open != null) {
+        // between reads, and a stalled connection never gives one. Every worker
+        // holds its own connection, so every one of them has to be dropped.
+        for (HttpURLConnection open : new java.util.ArrayList<HttpURLConnection>(live)) {
             try {
                 open.disconnect();
             } catch (Exception ignored) {
@@ -429,7 +433,7 @@ public final class NativeDownloader {
             RandomAccessFile file = null;
             try {
                 connection = open(url);
-                live = connection;
+                live.add(connection);
                 if (ranged && segment.end >= 0L) {
                     long from = segment.start + segment.done;
                     connection.setRequestProperty("Range", "bytes=" + from + "-" + segment.end);
@@ -558,7 +562,7 @@ public final class NativeDownloader {
                 if (connection != null) {
                     connection.disconnect();
                 }
-                live = null;
+                live.remove(connection);
             }
         }
         if (!segment.complete() && error.isEmpty()) {
@@ -840,7 +844,9 @@ public final class NativeDownloader {
             // The count written has to be the count read, and the ranges have to
             // cover the file end to end with no gap and no overlap: a state that
             // does not is worse than no state, because it resumes into a hole.
-            if (savedCount != saved.size()) {
+            // A state written by the old version has no segments= line at all:
+            // the count is only checked when the file was written by this one.
+            if (!migrated && savedCount != saved.size()) {
                 return null;
             }
             if (!coversFile(saved, probe.total > 0L ? probe.total : savedTotal)) {
