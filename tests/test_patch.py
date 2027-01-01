@@ -93,3 +93,16 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("PlayerActivity", source)
         self.assertIn("Theme.Black.NoTitleBar.Fullscreen", source)
         self.assertIn('android:exported=\\"false\\"', source)
+
+    def test_the_player_keeps_the_position_and_the_users_pause(self):
+        from tests.support import ROOT
+        source = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                  / "PlayerActivity.java").read_text(encoding="utf-8")
+        self.assertIn("STATE_POSITION", source)
+        self.assertIn("STATE_PLAYING", source)
+        self.assertIn("onPause", source)
+        self.assertIn("onResume", source)
+        self.assertNotIn("protected void onStop", source,
+                         "onStop pausing was what restarted a video the user paused")
+        self.assertIn("if (wasPlaying)", source)
+        self.assertIn("Gravity.CENTER", source)

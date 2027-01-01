@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -18,18 +19,28 @@ import android.widget.VideoView;
  *
  * <p>The page's WebView player exists for a file the platform cannot decode; this
  * activity is what a tap plays. It keeps exactly one MediaPlayer alive (owned by
- * the VideoView), releases it in {@link #onStop()}, and only when the platform
+ * the VideoView), releases it in {@link #onDestroy()}, and only when the platform
  * reports a decode error does it hand the file to an external player.
+ *
+ * <p>Leaving the player and coming back keeps the position, and it resumes only
+ * if it was playing: a video the user paused stays paused.
  */
 public final class PlayerActivity extends Activity {
 
     public static final String EXTRA_TITLE = "title";
+
+    private static final String STATE_POSITION = "position";
+    private static final String STATE_PLAYING = "wasPlaying";
 
     private VideoView video;
     private FrameLayout root;
     private TextView message;
     private Uri source;
     private String mime = "*/*";
+    private int position;
+    // A tap on a download starts playing; after that the user's own choice rules.
+    private boolean wasPlaying = true;
+    private boolean prepared;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -44,10 +55,14 @@ public final class PlayerActivity extends Activity {
         message.setVisibility(View.GONE);
         message.setText("مش قادر أشغل الملف ده بالمشغل الداخلي.");
 
-        root.addView(video, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        root.addView(message, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams fill = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        fill.gravity = Gravity.CENTER;
+        root.addView(video, fill);
+        FrameLayout.LayoutParams notice = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        notice.gravity = Gravity.CENTER;
+        root.addView(message, notice);
         setContentView(root);
 
         Intent intent = getIntent();
@@ -66,12 +81,24 @@ public final class PlayerActivity extends Activity {
             setTitle(title);
         }
 
+        if (state != null) {
+            position = state.getInt(STATE_POSITION, 0);
+            wasPlaying = state.getBoolean(STATE_PLAYING, false);
+        }
+
         MediaController controls = new MediaController(this);
         controls.setAnchorView(video);
         video.setMediaController(controls);
         video.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
             public void onPrepared(MediaPlayer player) {
                 player.setScreenOnWhilePlaying(true);
+                prepared = true;
+                if (position > 0) {
+                    video.seekTo(position);
+                }
+                if (wasPlaying) {
+                    video.start();
+                }
             }
         });
         video.setOnErrorListener(new MediaPlayer.OnErrorListener() {
@@ -81,7 +108,6 @@ public final class PlayerActivity extends Activity {
             }
         });
         video.setVideoURI(source);
-        video.start();
     }
 
     /** The platform cannot decode this file: let an installed player try. */
@@ -99,22 +125,49 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override
-    protected void onStop() {
-        super.onStop();
-        // Pause, do not release: the activity is still alive, and releasing here
-        // left a black screen with no player when the user came back to it.
-        if (video != null && video.isPlaying()) {
-            video.pause();
+    protected void onPause() {
+        super.onPause();
+        // Pause, do not release: releasing here left a black screen with no
+        // player when the user came back to it. The position and the user's own
+        // play/pause state are what the return trip needs.
+        if (video != null) {
+            rememberPosition();
+            wasPlaying = video.isPlaying();
+            if (wasPlaying) {
+                video.pause();
+            }
         }
     }
 
     @Override
-    protected void onStart() {
-        super.onStart();
-        // Coming back to a player that was paused: the position is kept, so a
-        // resume is all it needs.
-        if (video != null && source != null && !video.isPlaying()) {
-            video.start();
+    protected void onResume() {
+        super.onResume();
+        if (video != null && prepared) {
+            if (position > 0) {
+                video.seekTo(position);
+            }
+            if (wasPlaying) {
+                video.start();
+            }
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        rememberPosition();
+        state.putInt(STATE_POSITION, position);
+        state.putBoolean(STATE_PLAYING, wasPlaying);
+    }
+
+    private void rememberPosition() {
+        try {
+            int current = video.getCurrentPosition();
+            if (current > 0) {
+                position = current;
+            }
+        } catch (RuntimeException ignored) {
+            // Not prepared yet: the position we already hold is the better one.
         }
     }
 
