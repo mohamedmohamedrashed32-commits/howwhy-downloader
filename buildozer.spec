@@ -22,7 +22,8 @@ android.permissions = INTERNET,ACCESS_NETWORK_STATE,FOREGROUND_SERVICE,FOREGROUN
 android.api = 34
 android.numeric_version = 2005000
 android.minapi = 30
-android.archs = arm64-v8a
+# Harness only: the emulators are x86_64. The shipped line stays arm64-v8a.
+android.archs = x86_64
 android.res_xml = network_security_config.xml
 android.add_src = android_src
 # Shown by the activity before Python is ready, so the first frame is the app.
