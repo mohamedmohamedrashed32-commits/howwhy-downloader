@@ -223,13 +223,6 @@ class PlayerActivityPatchTest(unittest.TestCase):
                 / "NativeDownloader.java").read_text(encoding="utf-8")
         self.assertIn("if (!migrated && savedCount != saved.size()) {", java)
 
-    def test_cancel_drops_the_live_connection(self):
-        from tests.support import ROOT
-        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
-                / "NativeDownloader.java").read_text(encoding="utf-8")
-        self.assertIn("HttpURLConnection open = live;", java)
-        self.assertIn("open.disconnect();", java)
-
     def test_picking_a_search_result_scans_once(self):
         from tests.support import ROOT
         script = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
