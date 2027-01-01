@@ -15,10 +15,15 @@ FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder"
           "created_at", "updated_at", "phase", "streams")
 
 
+PERSIST_INTERVAL = 2.0
+
+
 class JobStore:
     def __init__(self):
         self._lock = threading.RLock()
         self._jobs = {}
+        self._dirty = False
+        self._last_write = 0.0
         self.load()
 
     def load(self):
@@ -58,9 +63,27 @@ class JobStore:
                 self._jobs[job["id"]] = job
             self._write_locked()
 
-    def _write_locked(self):
+    def _write_locked(self, force=True):
+        """Save the store: always on a real change, at most every two seconds on progress.
+
+        Every progress callback used to rewrite the whole file, so a running
+        download wrote it several times a second. A crash can now lose two
+        seconds of a percentage, which the segment state on disk already covers.
+        """
+        now = time.monotonic()
+        if not force and now - self._last_write < PERSIST_INTERVAL:
+            self._dirty = True
+            return
+        self._last_write = now
+        self._dirty = False
         files.write_private(STORE_FILE,
                             json.dumps(list(self._jobs.values()), ensure_ascii=False))
+
+    def flush(self):
+        """Write now, for a caller that is about to stop or hand the file over."""
+        with self._lock:
+            if self._dirty:
+                self._write_locked(force=True)
 
     def create(self, url, row, folder, title="", streams=None):
         now = int(time.time())
@@ -94,7 +117,10 @@ class JobStore:
             before = (job.get("state"), job.get("phase"))
             job.update(changes)
             job["updated_at"] = int(time.time())
-            self._write_locked()
+            # Progress alone can wait; a state, phase or error change cannot.
+            self._write_locked(force=before != (job.get("state"), job.get("phase"))
+                               or any(key in changes for key in
+                                      ("error", "published_uri", "streams")))
             after = (job.get("state"), job.get("phase"))
             if before != after:
                 log("job %s: %s/%s -> %s/%s" % (job_id, before[0], before[1], after[0], after[1]))

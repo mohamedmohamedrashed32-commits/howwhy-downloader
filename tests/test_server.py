@@ -33,6 +33,15 @@ class ServerTest(TempHomeTest):
     def post(self, path, payload):
         return json.load(self.open(path, data=json.dumps(payload).encode()))
 
+    def test_a_screen_request_is_handed_out_once(self):
+        from nazel.state import State
+        state = State()
+        state.update(pending_screen="downloads")
+        first = state.snapshot()["pending_screen"]
+        second = state.snapshot()["pending_screen"]
+        self.assertEqual(first, "downloads")
+        self.assertEqual(second, "", "the page would navigate back to it forever")
+
     def test_a_finished_row_can_be_retried_or_cleared_through_the_api(self):
         self.assertEqual(self.post("/api/jobs/retry", {"id": "nope"}),
                          {"accepted": False})

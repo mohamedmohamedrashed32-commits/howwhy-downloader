@@ -6,6 +6,52 @@ from nazel import files, jobs
 from tests.support import TempHomeTest
 
 
+class JobStoreWriteRateTest(TempHomeTest):
+    """A running download must not rewrite the store on every progress tick."""
+
+    def counter(self):
+        real = files.write_private
+        calls = {"n": 0}
+
+        def counted(path, text):
+            calls["n"] += 1
+            return real(path, text)
+
+        return calls, mock.patch.object(jobs.files, "write_private", side_effect=counted)
+
+    def test_progress_alone_does_not_write_every_time(self):
+        store = jobs.JobStore()
+        job = store.create("https://example.com/v", {"id": "18", "kind": "video"},
+                           "/jobs/a", "clip")
+        calls, patched = self.counter()
+        with patched:
+            for percent in range(1, 60):
+                store.update(job["id"], percent=percent, bytes=percent * 1000, speed=900)
+        self.assertLessEqual(calls["n"], 2,
+                             "the whole store was rewritten for every progress tick")
+
+    def test_a_state_change_is_saved_at_once(self):
+        store = jobs.JobStore()
+        job = store.create("https://example.com/v", {"id": "18", "kind": "video"},
+                           "/jobs/a", "clip")
+        calls, patched = self.counter()
+        with patched:
+            store.update(job["id"], state="done", percent=100)
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(jobs.JobStore().get(job["id"])["state"], "done")
+
+    def test_a_flush_writes_what_progress_held_back(self):
+        store = jobs.JobStore()
+        job = store.create("https://example.com/v", {"id": "18", "kind": "video"},
+                           "/jobs/a", "clip")
+        store.update(job["id"], percent=41)
+        calls, patched = self.counter()
+        with patched:
+            store.flush()
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(jobs.JobStore().get(job["id"])["percent"], 41)
+
+
 class JobStoreTest(TempHomeTest):
     def test_round_trip_and_running_jobs_restore_as_paused(self):
         store = jobs.JobStore()

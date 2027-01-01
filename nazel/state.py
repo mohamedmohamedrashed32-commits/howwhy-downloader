@@ -72,6 +72,16 @@ class State:
             if percent != int(self.progress):
                 self.update(progress=percent)
 
+    def _take_pending_screen(self):
+        """Read it once. A screen request is an event, not a state.
+
+        It used to be handed out with every snapshot, so the page navigated to
+        that screen again on every push and the user could not leave it.
+        """
+        screen = self.pending_screen
+        self.pending_screen = ""
+        return screen
+
     def snapshot(self):
         with self._changed:
             video, audio = [], []
@@ -85,7 +95,7 @@ class State:
                 "status_bad": self.status_bad, "progress": self.progress,
                 "url": self.url, "title": self.title,
                 "cookie_count": self.cookie_count, "cookie_status": self.cookie_status,
-                "pending_screen": self.pending_screen,
+                "pending_screen": self._take_pending_screen(),
                 "video": video, "audio": audio,
             }
 
