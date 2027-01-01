@@ -573,8 +573,10 @@
         $('url').value = item.url;
         box.classList.add('hidden');
         setText($('feedback'), '');
+        // updateUrl posts the link, and the server starts the scan for it: calling
+        // scan() here as well ran a second one, and whichever finished last was
+        // what the user saw - sometimes an error from a scan that lost the race.
         updateUrl(item.url);
-        scan();
       });
       box.appendChild(button);
     });

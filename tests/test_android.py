@@ -462,3 +462,151 @@ if __name__ == "__main__":
         self.assertNotIn("setProgress(100, 0, False)", source,
                          "an idle notification would draw a 0% bar")
         self.assertIn("setProgress(0, 0, False)", source)
+
+
+class NotificationSyncThreadsTest(unittest.TestCase):
+    """The sync can be called from more than one thread; its bookkeeping has to hold."""
+
+    class FakeManager:
+        def __init__(self):
+            self.posted = {}
+            self.cancelled = []
+
+        def createNotificationChannel(self, channel):
+            pass
+
+        def notify(self, notification_id, notification):
+            self.posted[notification_id] = notification
+
+        def cancel(self, notification_id):
+            self.cancelled.append(notification_id)
+
+    class FakeBuilder:
+        def __init__(self, *args):
+            pass
+
+        def setSmallIcon(self, *args):
+            return self
+
+        def setContentTitle(self, *args):
+            return self
+
+        def setContentText(self, *args):
+            return self
+
+        def setOngoing(self, *args):
+            return self
+
+        def setOnlyAlertOnce(self, *args):
+            return self
+
+        def setProgress(self, *args):
+            return self
+
+        def setContentIntent(self, *args):
+            return self
+
+        def addAction(self, *args):
+            return self
+
+        def setStyle(self, *args):
+            return self
+
+        def setShowWhen(self, *args):
+            return self
+
+        def setPriority(self, *args):
+            return self
+
+        def build(self):
+            return object()
+
+    def test_two_threads_leave_the_sets_consistent(self):
+        import threading
+        from nazel import android
+        manager = self.FakeManager()
+
+        class Host:
+            def getSystemService(self, name):
+                return manager
+
+            def startForeground(self, *args):
+                pass
+
+        patches = [
+            mock.patch.object(android, "_autoclass", side_effect=lambda name: (
+                type(name.split(".")[-1], (),
+                     {"__init__": lambda self, *a: None, "IMPORTANCE_LOW": 2,
+                      "NOTIFICATION_SERVICE": "notification"})),
+            ),
+            mock.patch.object(android, "_service", Host()),
+            mock.patch.object(android, "_context", Host()),
+            mock.patch.object(android, "_posted_ids", set()),
+            mock.patch.object(android, "_finished_ids", {}),
+            mock.patch.object(android, "_foreground_id", [0]),
+            mock.patch.object(android, "_job_notification", lambda job: self.FakeBuilder()),
+            mock.patch.object(android, "_idle_notification", lambda: self.FakeBuilder()),
+            mock.patch.object(android, "_finished_notification", lambda job: self.FakeBuilder()),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        jobs = [{"id": "a" * 32, "state": "running", "percent": 10},
+                {"id": "b" * 32, "state": "queued", "percent": 0}]
+        errors = []
+
+        def run():
+            try:
+                for _ in range(50):
+                    android.sync_job_notifications(jobs)
+            except Exception as error:      # a race shows up here, not in the sets
+                errors.append(error)
+
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(android._posted_ids), 2,
+                         "the posted set has to match the two jobs, not a half-written mix")
+
+
+class WakeLockRenewTest(unittest.TestCase):
+    """A lease that is not renewed goes away in the middle of a long download."""
+
+    class FakeLock:
+        def __init__(self):
+            self.held = False
+            self.acquired = 0
+
+        def acquire(self, timeout):
+            self.held = True
+            self.acquired += 1
+
+        def release(self):
+            self.held = False
+
+        def isHeld(self):
+            return self.held
+
+    def test_a_held_lock_is_taken_again_before_it_expires(self):
+        from nazel import android
+        lock = self.FakeLock()
+        lock.held = True
+        with mock.patch.object(android, "_wake_lock", lock), \
+                mock.patch.object(android, "_wake_lock_refs", 1), \
+                mock.patch.object(android, "_wake_lock_at", 1000.0):
+            self.assertFalse(android.renew_wake_lock(now=1001.0), "too early to renew")
+            self.assertTrue(android.renew_wake_lock(now=1000.0 + android.WAKE_LOCK_RENEW_MS / 1000.0 + 1))
+            self.assertEqual(lock.acquired, 1)
+
+    def test_nothing_is_renewed_when_no_job_holds_it(self):
+        from nazel import android
+        lock = self.FakeLock()
+        lock.held = True
+        with mock.patch.object(android, "_wake_lock", lock), \
+                mock.patch.object(android, "_wake_lock_refs", 0), \
+                mock.patch.object(android, "_wake_lock_at", 0.0):
+            self.assertFalse(android.renew_wake_lock(now=10 ** 6))
+            self.assertEqual(lock.acquired, 0)

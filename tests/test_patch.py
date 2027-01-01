@@ -215,6 +215,14 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("HttpURLConnection open = live;", java)
         self.assertIn("open.disconnect();", java)
 
+    def test_picking_a_search_result_scans_once(self):
+        from tests.support import ROOT
+        script = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        block = script.split("function searchResults(", 1)[-1].split("function runSearch", 1)[0]
+        self.assertIn("updateUrl(item.url);", block)
+        self.assertNotIn("scan();", block,
+                         "updateUrl already starts the scan; a second one can fail and show an error")
+
     def test_the_docs_agree_with_the_version_and_the_worker_setting(self):
         from tests.support import ROOT
         spec = (ROOT / "buildozer.spec").read_text(encoding="utf-8")
