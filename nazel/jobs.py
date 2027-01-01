@@ -12,7 +12,7 @@ STATES = {"queued", "running", "paused", "failed", "done", "cancelled"}
 INTERRUPTED_ERROR = "اتوقف التطبيق؛ تقدر تكمل التحميل."
 FIELDS = ("id", "url", "title", "format_id", "audio_format_id", "kind", "folder",
           "state", "bytes", "percent", "speed", "error", "published_uri",
-          "created_at", "updated_at", "phase")
+          "created_at", "updated_at", "phase", "stream")
 
 
 class JobStore:
@@ -31,10 +31,15 @@ class JobStore:
         with self._lock:
             self._jobs = {}
             for item in raw:
-                required = tuple(k for k in FIELDS if k not in ("phase", "title"))
+                # phase, title and stream may be absent in an older record; the
+                # rest identify the job and must be there.
+                required = tuple(k for k in FIELDS
+                                 if k not in ("phase", "title", "stream"))
                 if not isinstance(item, dict) or not all(k in item for k in required):
                     continue
                 job = {k: item.get(k) for k in FIELDS}
+                if not isinstance(job.get("stream"), dict):
+                    job.pop("stream", None)
                 job["phase"] = job.get("phase") or "queued"
                 job["speed"] = int(job.get("speed") or 0)
                 # Titles saved by older builds still carry the page counters.

@@ -49,3 +49,28 @@ class StreamOnCreateTest(unittest.TestCase):
                                __import__("pathlib").Path(folder), "T", stream=stream)
             self.assertEqual(job["stream"]["url"], "https://cdn/x.mp4")
             self.assertEqual(store.get(job["id"])["stream"]["via"], "native")
+
+    def test_the_stream_survives_a_restart(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from nazel import files, jobs
+        with tempfile.TemporaryDirectory() as folder:
+            saved = {}
+            real_read = files.read_private
+            real_write = files.write_private
+            files.read_private = lambda name: saved.get(name, "")
+            files.write_private = lambda name, text: saved.__setitem__(name, text)
+            try:
+                store = jobs.JobStore()
+                stream = {"url": "https://cdn/x.mp4", "headers": {"User-Agent": "U"},
+                          "id": "vid", "ext": "mp4", "via": "native"}
+                job = store.create("https://e.com/v", {"id": "18", "kind": "video"},
+                                   Path(folder), "T", stream=stream)
+                reopened = jobs.JobStore()
+                self.assertEqual(reopened.get(job["id"])["stream"]["url"],
+                                 "https://cdn/x.mp4",
+                                 "the stream was dropped when the store reloaded")
+            finally:
+                files.read_private = real_read
+                files.write_private = real_write
