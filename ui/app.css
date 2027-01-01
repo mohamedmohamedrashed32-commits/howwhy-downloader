@@ -990,3 +990,18 @@ button, input, select, textarea { font-family: inherit; }
 .nz-search-item strong { font-size: 12.5px; font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nz-search-item small { font-size: 11px; color: #9a9aa2; }
 .nz-search-item .nz-search-meta { min-width: 0; flex: 1; }
+
+/* A switch row: the box sits beside its own label, RTL included. */
+.nz-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #d4d4d8;
+  padding: 6px 2px;
+}
+.nz-switch input {
+  width: 18px;
+  height: 18px;
+  accent-color: #f4f4f5;
+}

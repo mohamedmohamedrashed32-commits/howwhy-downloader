@@ -617,6 +617,9 @@
     fetch('/api/settings', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
       $('max-workers').value = String(data.max_workers || 2);
       $('download-folder').value = data.download_folder || 'Nazel';
+      $('default-quality').value = data.default_quality || 'best';
+      $('wifi-only').checked = !!data.wifi_only;
+      setText($('engine-version'), data.ytdlp_version ? 'yt-dlp ' + data.ytdlp_version : '');
     }).catch(function () { setText($('settings-feedback'), 'تعذر قراءة الإعدادات.'); });
   }
   function showReport(text) {
@@ -657,8 +660,22 @@
   });
 
   $('settings-save').addEventListener('click', function () {
-    post('/api/settings', {max_workers:Number($('max-workers').value), download_folder:$('download-folder').value}).then(function (data) {
+    post('/api/settings', {max_workers:Number($('max-workers').value),
+      download_folder:$('download-folder').value,
+      default_quality:$('default-quality').value,
+      wifi_only:$('wifi-only').checked}).then(function (data) {
       setText($('settings-feedback'), data.saved ? 'تم حفظ الإعدادات.' : (data.error || 'مقدرتش أحفظ الإعدادات.'));
+      if (data.saved) { refreshSettings(); }
+    });
+  });
+
+  $('log-clear').addEventListener('click', function () {
+    post('/api/maintenance/clear').then(function (data) {
+      setText($('log-feedback'), data.cleared
+        ? 'اتمسح السجل والملفات المؤقتة.'
+        : 'مقدرتش أمسح الملفات.');
+      $('log-report').hidden = true;
+      $('log-copy').hidden = true;
     });
   });
 

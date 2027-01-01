@@ -131,6 +131,30 @@ class PlayerActivityPatchTest(unittest.TestCase):
                       "with no ETag the URL is the only identity there is")
         self.assertIn("savedTotal != probe.total", native)
 
+    def test_every_element_the_page_touches_exists_in_the_shell_it_ships(self):
+        """A missing id throws on load and the whole page stops answering."""
+        import re
+        from tests.support import ROOT
+        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        boot = (ROOT / "assets" / "boot.html").read_text(encoding="utf-8")
+        script = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        used = set(re.findall(r"\$\('([^']+)'\)", script))
+        self.assertTrue(used)
+        self.assertEqual(sorted(used - set(re.findall(r'id="([^"]+)"', html))), [],
+                         "app.js reaches for an element the page does not have")
+        self.assertEqual(sorted(used - set(re.findall(r'id="([^"]+)"', boot))), [],
+                         "the shipped shell is older than app.js; run tools/make_boot.py")
+
+    def test_the_settings_screen_carries_the_new_choices(self):
+        from tests.support import ROOT
+        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        for marker in ("default-quality", "wifi-only", "log-clear", "engine-version"):
+            self.assertIn(marker, html)
+        script = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/api/maintenance/clear", script)
+        self.assertIn("default_quality", script)
+        self.assertIn("wifi_only", script)
+
     def test_a_command_file_appears_only_when_it_is_complete(self):
         from tests.support import ROOT
         receiver = (ROOT / "android_src" / "com" / "nazel" / "downloader"
