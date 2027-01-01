@@ -87,6 +87,7 @@ class Queue:
             lock = android.acquire_wake_lock() if config.IS_ANDROID else None
             root = Path(job["folder"])
             root.mkdir(parents=True, exist_ok=True)
+            self._check_space(job)
             row = self.find_row(job) or {
                 "id": job["format_id"], "audio_id": job["audio_format_id"],
                 "kind": job["kind"]}
@@ -133,6 +134,25 @@ class Queue:
             if config.IS_ANDROID:
                 self.notify(finished=self.store.get(job_id))
             android.detach_thread()
+
+    @staticmethod
+    def _check_space(job):
+        """Refuse a download the phone cannot hold, before it fills the disk.
+
+        The row's size is an estimate, so the check asks for a fifth more; a
+        transfer that would run out of space halfway leaves a partial that can
+        never finish.
+        """
+        needed = int(job.get("expected_size") or 0)
+        if not needed:
+            return
+        try:
+            free = shutil.disk_usage(str(config.files_dir())).free
+        except OSError:
+            return
+        if free < needed * 1.2:
+            raise OSError("المساحة مش كفاية: محتاج %.0f م.بايت والفاضي %.0f م.بايت"
+                          % (needed / 1048576.0, free / 1048576.0))
 
     def pause(self, job_id):
         result = self.pause_locked(job_id)

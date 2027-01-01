@@ -92,6 +92,7 @@ class JobStore:
             "format_id": str(row.get("id", "")),
             "audio_format_id": str(row.get("audio_id", "")),
             "kind": str(row.get("kind", "video")), "folder": str(folder),
+            "expected_size": int(row.get("size") or 0),
             "state": "queued", "bytes": 0, "percent": 0, "speed": 0,
             "error": "", "published_uri": "", "created_at": now,
             "updated_at": now, "phase": "queued",

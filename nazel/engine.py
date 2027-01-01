@@ -254,8 +254,21 @@ class Engine:
                 streams[format_id] = dict(stream)
         return streams
 
+    def _live_job(self, url, format_id):
+        """The job that is already handling this exact row, if there is one."""
+        for job in self.job_store.list():
+            if (job.get("url") == url and str(job.get("format_id")) == str(format_id)
+                    and job.get("state") in ("queued", "running", "paused")):
+                return job
+        return None
+
     def _enqueue(self, row, url, title):
         """Create a durable job for one row and put it on the queue. Caller locks."""
+        existing = self._live_job(url, row.get("id"))
+        if existing is not None:
+            # A second tap on the same quality is the same download, not a
+            # second copy of it on disk.
+            return existing
         folder = config.files_dir() / "jobs" / "pending"
         job = self.job_store.create(url, row, folder, title,
                                     streams=self._streams_for(row))

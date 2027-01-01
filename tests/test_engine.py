@@ -13,6 +13,36 @@ from nazel.state import State
 URL = "https://example.com/v"
 
 
+class SpaceAndDuplicateTest(TempHomeTest):
+    """A second tap is not a second download, and a full disk is refused early."""
+
+    def test_two_taps_on_one_quality_make_one_job(self):
+        from nazel import engine as engine_module
+        from nazel.formats import build_rows
+        subject = engine_module.Engine(State())
+        subject.runner.start_job = lambda job_id: None
+        rows = build_rows(YT_FORMATS, True)
+        subject.state.update(url="https://example.com/w", rows=rows)
+        row = subject.state.find_row(rows[0]["id"])
+        with subject._lock:
+            first = subject._enqueue(row, "https://example.com/w", "clip")
+            second = subject._enqueue(row, "https://example.com/w", "clip")
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(len(subject.job_store.list()), 1)
+
+    def test_a_download_the_phone_cannot_hold_is_refused_before_it_starts(self):
+        from nazel import config, queue
+        config.files_dir().mkdir(parents=True, exist_ok=True)
+        job = {"id": "job-1", "expected_size": 10 ** 15}
+        with self.assertRaises(OSError) as caught:
+            queue.Queue._check_space(job)
+        self.assertIn("المساحة مش كفاية", str(caught.exception))
+
+    def test_a_job_with_no_known_size_is_not_held_back(self):
+        from nazel import queue
+        queue.Queue._check_space({"id": "job-1", "expected_size": 0})
+
+
 class WifiOnlyGateTest(TempHomeTest):
     """Wi-Fi only is a setting, and it must not lose a job it holds back."""
 
