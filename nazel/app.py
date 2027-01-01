@@ -133,16 +133,19 @@ def run_service():
 
 
 def run_activity():
-    log("milestone activity-process-start %.3f" % time.monotonic())
+    started = time.monotonic()
+    log("milestone activity-process-start %.3f" % started)
     token = files.load_token()  # created before the service can race for it
     port = 0
     if config.IS_ANDROID:
         # The activity already painted the app's own shell from the APK; keep it
         # on screen instead of replacing it with a different splash.
         android.init()
+        log("milestone activity-init %.3f" % (time.monotonic() - started))
         # Start Python first and ask for notifications while it boots, so the
         # permission dialog is not dead time in front of the window.
-        started = android.start_service()
+        service_started = android.start_service()
+        log("milestone service-requested %.3f" % (time.monotonic() - started))
         android.ask_notification_permission()
         shared_text = android.get_shared_text()
         if shared_text:
@@ -150,8 +153,9 @@ def run_activity():
         launch_screen = android.get_launch_screen()
         if launch_screen:
             files.write_private("pending-screen.txt", launch_screen)
-        if started:
+        if service_started:
             port = wait_for_service()
+            log("milestone service-answered %.3f port=%d" % (time.monotonic() - started, port))
             if not port:
                 # Started but slow: wait once more. Serving from the activity
                 # while the service is still coming up would give two engines
@@ -167,7 +171,8 @@ def run_activity():
         port = serve().port
     url = "http://127.0.0.1:%d/boot?t=%s" % (port, token)
     if config.IS_ANDROID:
-        log("milestone load-url %.3f" % time.monotonic())
+        log("milestone load-url %.3f since-activity-start=%.3f"
+            % (time.monotonic(), time.monotonic() - started))
         android.load_url(url)
     else:
         print(url, flush=True)
