@@ -20,8 +20,10 @@ import apk_report
 DROPPED_LIBS = ()
 # Any signature left by an earlier signing pass would be stale after the rewrite.
 STALE_SIGNATURE = re.compile(r"^META-INF/(?:MANIFEST\.MF|.*\.(?:SF|RSA|DSA|EC))$")
-LIMIT = 26_214_400
-TARGET = 25_000_000
+# 75 MiB: 2.5.0 adds his Java player, OkHttp and MediaActions and lands at
+# 28,900,439 B after slimming, so the old 25 MiB limit refused it outright.
+LIMIT = 78_643_200
+TARGET = 75_000_000
 
 
 def rewrite(source, target, arch):
