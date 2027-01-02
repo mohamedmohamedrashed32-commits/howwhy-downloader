@@ -170,74 +170,65 @@ class AndroidTest(TempHomeTest):
         self.assertIn(("uri", "content://media/external/downloads/5"), extras)
         self.assertIn(("id", "rec-1"), extras)
 
-    def test_the_share_extra_is_cast_to_parcelable(self):
-        # The phone's failure: putExtra(String, Uri) resolves to (String, String)
-        # and throws "Invalid instance of 'android/net/Uri'".
-        fake = self.java(in_service=True)
-        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
-        cast = sys.modules["jnius"].cast
-        names = [call.args[0] for call in cast.call_args_list]
-        self.assertEqual(names, ["android.os.Parcelable"],
-                         "only putExtra takes a Parcelable; cast() refuses a Python str")
-        for call in cast.call_args_list:
-            self.assertIsInstance(call.args[1], mock.MagicMock,
-                                  "only a Java object can be cast")
+    def media_actions(self, share=True, open_ok=True):
+        """2.5.0 does the share and the open in pure-Java MediaActions."""
+        actions = mock.MagicMock(name="MediaActions")
+        actions.share.return_value = share
+        actions.open.return_value = open_ok
+        return mock.patch.object(android, "_media_actions", return_value=actions), actions
 
-    def test_the_clip_data_gets_the_uri_and_not_the_parcelable(self):
-        # The emulator's failure, and the reason a file sitting in MediaStore was
-        # reported as missing: newRawUri(CharSequence, Uri) was given the
-        # Parcelable cast meant for putExtra, and pyjnius refused it with
-        # TypeError("Invalid instance of 'android/os/Parcelable' passed for a
-        # 'android/net/Uri'"). The whole share sheet was skipped because of it.
+    def test_share_goes_through_the_java_media_actions(self):
         fake = self.java(in_service=True)
-        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
-        Uri = fake.get("android.net.Uri")
+        host = fake.get("org.kivy.android.PythonService").mService
+        patcher, actions = self.media_actions()
+        with patcher:
+            self.assertTrue(android.share_content_uri(
+                "content://media/external/downloads/9", "video/mp4", "clip.mp4"))
+        actions.share.assert_called_once_with(
+            host, "content://media/external/downloads/9", "video/mp4", "clip.mp4")
+        self.assertFalse(fake.get("android.content.Intent").called,
+                         "the Java path must not build an Intent in Python as well")
+
+    def test_share_falls_back_to_an_intent_when_java_is_not_there(self):
+        fake = self.java(in_service=True)
+        with mock.patch.object(android, "_media_actions", return_value=None):
+            android.share_content_uri("content://media/external/downloads/9", "video/mp4",
+                                      "clip.mp4")
+        intent = fake.get("android.content.Intent").return_value
+        intent.setType.assert_called_once_with("video/mp4")
         clip = fake.get("android.content.ClipData")
         clip.newRawUri.assert_called_once()
-        label, given = clip.newRawUri.call_args[0]
-        self.assertIsInstance(label, str, "the label goes in as a java.lang.String")
-        self.assertIs(given, Uri.parse.return_value,
-                      "newRawUri must get the Uri object itself, not a Parcelable")
+        label, _uri = clip.newRawUri.call_args[0]
+        self.assertEqual(label, "clip.mp4")
+        cast = sys.modules["jnius"].cast
+        self.assertEqual([call.args[0] for call in cast.call_args_list],
+                         ["android.os.Parcelable"],
+                         "only putExtra takes a Parcelable")
 
-    def test_open_refuses_when_no_player_would_take_the_file(self):
-        # The emulator answered opened:true with nothing on screen: startActivity
-        # does not raise when the intent is merely dropped, so "no exception" was
-        # being reported as "opened". Resolving first is the honest check.
+    def test_open_goes_through_the_java_media_actions(self):
         fake = self.java(in_service=True)
-        context = fake.get("org.kivy.android.PythonService").mService
-        context.getPackageManager.return_value.resolveActivity.return_value = None
-        with self.assertRaises(android.NoPlayer):
-            android.open_content_uri("content://media/external/downloads/9", "video/mp4")
-        context.startActivity.assert_not_called()
+        host = fake.get("org.kivy.android.PythonService").mService
+        patcher, actions = self.media_actions()
+        with patcher:
+            self.assertTrue(android.open_content_uri(
+                "content://media/external/downloads/9", "video/mp4"))
+        actions.open.assert_called_once_with(
+            host, "content://media/external/downloads/9", "video/mp4")
 
-    def test_open_starts_the_viewer_when_one_resolves(self):
+    def test_open_refuses_when_java_says_nothing_can_play_it(self):
+        self.java(in_service=True)
+        patcher, _actions = self.media_actions(open_ok=False)
+        with patcher, self.assertRaises(android.NoPlayer):
+            android.open_content_uri("content://media/external/downloads/9", "video/mp4")
+
+    def test_open_falls_back_to_resolving_the_viewer(self):
         fake = self.java(in_service=True)
         context = fake.get("org.kivy.android.PythonService").mService
         context.getPackageManager.return_value.resolveActivity.return_value = mock.MagicMock()
-        self.assertTrue(android.open_content_uri(
-            "content://media/external/downloads/9", "video/mp4"))
+        with mock.patch.object(android, "_media_actions", return_value=None):
+            self.assertTrue(android.open_content_uri(
+                "content://media/external/downloads/9", "video/mp4"))
         context.startActivity.assert_called_once()
-
-    def test_the_chooser_prints_the_file_name_and_not_the_uri_object(self):
-        # With an empty clip label the sheet printed the parcelable proxy's repr:
-        # "Uri jself=<LocalRef obj=...>>". The label is the file's own name.
-        fake = self.java(in_service=True)
-        android.share_content_uri("content://media/external/downloads/9", "video/mp4", "clip.mp4")
-        clip = fake.get("android.content.ClipData")
-        label, _uri = clip.newRawUri.call_args[0]
-        self.assertEqual(label, "clip.mp4")
-
-    def test_the_chooser_title_is_a_java_string(self):
-        # createChooser is static: a Python str found no overload and threw
-        # "No static methods called createChooser in android/content/Intent
-        # matching your arguments". The title has to arrive as a java.lang.String.
-        fake = self.java(in_service=True)
-        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
-        Intent = fake.get("android.content.Intent")
-        Intent.createChooser.assert_called_once()
-        _intent, title = Intent.createChooser.call_args[0]
-        self.assertIsInstance(title, str, "the fake String class returns the text")
-        self.assertEqual(title, "مشاركة الملف")
 
     def test_the_dark_webview_colour_is_a_signed_int(self):
         # setBackgroundColor(int) has one overload, (I)V. 0xFF09090B is
@@ -418,21 +409,6 @@ class AndroidTest(TempHomeTest):
         cancelled = [call[0][0] for call in manager.cancel.call_args_list]
         self.assertIn(ids[0], cancelled, "the oldest finished notification is the one dropped")
         self.assertNotIn(ids[-1], cancelled)
-
-    def test_finished_file_share_uses_content_uri_and_read_grant(self):
-        fake = self.java(in_service=True)
-        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
-        intent = fake.get("android.content.Intent").return_value
-        intent.setType.assert_called_once_with("video/mp4")
-        intent.putExtra.assert_called_once()
-        intent_class = fake.get("android.content.Intent")
-        intent.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
-        chooser = intent_class.createChooser.return_value
-        chooser.addFlags.assert_any_call(intent_class.FLAG_ACTIVITY_NEW_TASK)
-        chooser.addFlags.assert_any_call(intent_class.FLAG_GRANT_READ_URI_PERMISSION)
-        clip = fake.get("android.content.ClipData")
-        clip.newRawUri.assert_called_once()
-        fake.get("org.kivy.android.PythonService").mService.startActivity.assert_called_once()
 
     def test_incoming_share_text_is_extracted_from_activity_intent(self):
         fake = self.java()

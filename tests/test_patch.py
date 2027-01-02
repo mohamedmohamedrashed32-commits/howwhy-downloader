@@ -142,12 +142,15 @@ class PlayerActivityPatchTest(unittest.TestCase):
                   / "NativeDownloader.java").read_text(encoding="utf-8")
         self.assertNotIn("!savedUrl.equals(url)", native,
                          "an exact URL match threw away a good partial after a re-read")
-        self.assertIn("sameFile(savedUrl)", native)
+        self.assertIn("if (saved.isEmpty() || !sameFile(savedUrl)) {", native)
         self.assertIn("private static String endpoint(String value)", native)
-        self.assertIn("return !\"-\".equals(tag);", native,
-                      "with no ETag the URL is the only identity there is")
-        self.assertIn("savedTotal != probe.total", native)
-
+        self.assertIn("private static String googleVideoId(String value)", native,
+                      "a googlevideo file keeps its identity across a fresh signature")
+        self.assertIn('return (itag.isEmpty() && clen.isEmpty()) ? "" : itag + "|" + clen;',
+                      native)
+        self.assertIn("if (probe.total > 0L && !\"-\".equals(probe.tag) && !probe.tag.equals(savedTag)) {",
+                      native, "with no ETag the URL and the total are the only identity there is")
+        self.assertIn("savedTotal > 0L && probe.total > 0L && savedTotal != probe.total", native)
     def test_every_element_the_page_touches_exists_in_the_shell_it_ships(self):
         """A missing id throws on load and the whole page stops answering."""
         import re
@@ -229,11 +232,11 @@ class PlayerActivityPatchTest(unittest.TestCase):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
                 / "NativeDownloader.java").read_text(encoding="utf-8")
-        self.assertIn("newSetFromMap", java)
-        self.assertIn("live.add(connection);", java)
-        self.assertIn("live.remove(connection);", java)
-        self.assertIn("for (HttpURLConnection open :", java)
-
+        self.assertIn("private final java.util.Set<OkHttpStream> live", java)
+        self.assertIn("new java.util.ArrayList<OkHttpStream>(live)", java,
+                      "a worker must not be added or removed while the cancel walks the set")
+        self.assertIn("for (OkHttpStream open :", java)
+        self.assertIn("open.disconnect();", java)
     def test_an_old_version_state_is_not_refused_for_its_missing_count(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
@@ -263,11 +266,13 @@ class PlayerActivityPatchTest(unittest.TestCase):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
                 / "PlayerActivity.java").read_text(encoding="utf-8")
-        self.assertIn("if (video != null && prepared) {", java)
-        self.assertIn("rememberPosition(true);", java,
-                      "a user who went back to the start left a real position: zero")
-        self.assertIn("rememberPosition();\n        state.putInt(STATE_POSITION, position);", java)
-
+        self.assertIn("private void saveBreakpoint() {\n        if (player == null) {\n            return;\n        }",
+                      java, "no player means no position to record")
+        self.assertIn("if (duration > 0L && current >= (long) (duration * 0.95)) {", java,
+                      "a finished file starts over instead of resuming at the end")
+        self.assertIn("prefs.edit().remove(sourceKey).apply();", java)
+        self.assertIn("position = current;", java)
+        self.assertIn("saveBreakpoint();\n        state.putLong(STATE_POSITION, position);", java)
     def test_the_java_side_writes_the_same_log_lines_as_python(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
