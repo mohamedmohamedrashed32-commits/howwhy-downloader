@@ -137,7 +137,10 @@ def app_instance(name):
     made = app_class(name)
     try:
         return made()
-    except TypeError:
+    except TypeError as error:
+        # Two shapes arrive here, so say which one failed and why before trying
+        # the other: a bare "TypeError" told nobody anything.
+        log("app_instance(%s): made() said %r, trying newInstance" % (name, error))
         return made.newInstance()
 
 

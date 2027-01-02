@@ -104,6 +104,23 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn("cancel.classList.toggle('hidden', job.state === 'done')", source,
                       "a failed or cancelled row keeps the button that clears it")
 
+    def test_a_failed_connection_never_removes_null_from_the_live_set(self):
+        # live is a ConcurrentHashMap-backed set, so remove(null) throws. open(url)
+        # is the first statement in the try, which means any DNS or connect failure
+        # threw from the finally block and killed the segment worker before the
+        # retries could run - the offline case, which is exactly the phone's.
+        from tests.support import ROOT
+        java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
+                / "NativeDownloader.java").read_text(encoding="utf-8")
+        self.assertNotIn("\n                live.remove(connection);", java,
+                         "live.remove must be inside the null check")
+        self.assertIn("connection.disconnect();", java)
+        self.assertIn("live.remove(connection);", java)
+        guard = java.split("live.remove(connection);")[0].rsplit("if (connection != null)", 1)
+        self.assertEqual(len(guard), 2, "live.remove sits outside the null guard")
+        self.assertIn("catch (Throwable failure)", java,
+                      "a worker that throws must say so, not die silently")
+
     def test_the_share_sheet_retries_before_it_gives_up(self):
         from tests.support import ROOT
         java = (ROOT / "android_src" / "com" / "nazel" / "downloader"
@@ -282,8 +299,9 @@ class PlayerActivityPatchTest(unittest.TestCase):
         native = (ROOT / "android_src" / "com" / "nazel" / "downloader"
                   / "NativeDownloader.java").read_text(encoding="utf-8")
         self.assertIn("NazelLog.line(\"native transfer failed: \"", native)
-        self.assertEqual(native.count("fail("), 14,
-                         "every failure assignment goes through fail()")
+        self.assertEqual(native.count("fail("), 15,
+                         "every failure assignment goes through fail(); the last one "
+                         "is the worker's own catch, which used to die silently")
         self.assertNotIn('error = "ال', native,
                          "a failure was set without a log line")
         share = (ROOT / "android_src" / "com" / "nazel" / "downloader"
