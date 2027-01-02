@@ -345,7 +345,18 @@ public final class NativeDownloader {
     private void startWorker(List<Thread> workers, final Segment segment, int index) {
         Thread worker = new Thread(new Runnable() {
             public void run() {
-                fetch(segment);
+                try {
+                    fetch(segment);
+                } catch (Throwable failure) {
+                    // Nothing above catches this: an exception here used to kill the
+                    // segment thread with no line in nazel.log, and the transfer just
+                    // stopped. Say what happened instead of dying quietly.
+                    log("segment " + segment.start + " stopped: " + describe(
+                            failure instanceof Exception ? (Exception) failure
+                                    : new Exception(failure)));
+                    fail(describe(failure instanceof Exception ? (Exception) failure
+                            : new Exception(failure)));
+                }
             }
         }, "nazel-segment-" + index);
         worker.setDaemon(true);
@@ -561,8 +572,12 @@ public final class NativeDownloader {
                 }
                 if (connection != null) {
                     connection.disconnect();
+                    // live is a ConcurrentHashMap-backed set: remove(null) throws
+                    // NullPointerException. open(url) is the first statement in the
+                    // try, so a DNS or connect failure left connection null here and
+                    // the finally threw over the real reason.
+                    live.remove(connection);
                 }
-                live.remove(connection);
             }
         }
         if (!segment.complete() && error.isEmpty()) {

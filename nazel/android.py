@@ -137,7 +137,10 @@ def app_instance(name):
     made = app_class(name)
     try:
         return made()
-    except TypeError:
+    except TypeError as error:
+        # Two shapes arrive here, so say which one failed and why before trying
+        # the other: a bare "TypeError" told nobody anything.
+        log("app_instance(%s): made() said %r, trying newInstance" % (name, error))
         return made.newInstance()
 
 
@@ -802,6 +805,15 @@ def _parcelable(value):
     return cast("android.os.Parcelable", value)
 
 
+def _java_text(text):
+    """A real java.lang.String, for a parameter that is declared CharSequence.
+
+    A Python str reaches pyjnius as a str, and a static method such as
+    Intent.createChooser does not convert it, so the call finds no overload.
+    """
+    return _autoclass("java.lang.String")(str(text))
+
+
 def share_content_uri(uri, mime="*/*"):
     """Share a MediaStore item without exposing a filesystem path."""
     if _context is None:
@@ -824,8 +836,12 @@ def share_content_uri(uri, mime="*/*"):
     # 'android/net/Uri'"), which the endpoint reported as "the file is missing".
     # The label stays a Python string: newRawUri has one overload, and cast()
     # refuses a str ("Cannot convert str to jnius.JavaClass").
-    intent.setClipData(ClipData.newRawUri("", parsed))
-    chooser = Intent_.createChooser(intent, "مشاركة الملف")
+    intent.setClipData(ClipData.newRawUri(_java_text(""), parsed))
+    # createChooser is static, and a static call with a Python str does not match
+    # (Intent, CharSequence): "No static methods called createChooser in
+    # android/content/Intent matching your arguments, requested: (<Intent>, '...')".
+    # A java.lang.String object does match, so the title is built as one.
+    chooser = Intent_.createChooser(intent, _java_text("مشاركة الملف"))
     chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
     chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
     (_service or _context).startActivity(chooser)
