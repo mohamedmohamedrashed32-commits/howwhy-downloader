@@ -11,14 +11,17 @@ class JobStoreWriteRateTest(TempHomeTest):
     """A running download must not rewrite the store on every progress tick."""
 
     def counter(self):
-        real = files.write_private
+        # 2.5.0 keeps the jobs in SQLite (nazel/db.py) and writes them with
+        # JobStore._upsert_rows, so that is the write this test counts. The rate
+        # rule itself did not change: PERSIST_INTERVAL still holds progress back.
+        real = jobs.JobStore._upsert_rows
         calls = {"n": 0}
 
-        def counted(path, text):
+        def counted(store, rows):
             calls["n"] += 1
-            return real(path, text)
+            return real(store, rows)
 
-        return calls, mock.patch.object(jobs.files, "write_private", side_effect=counted)
+        return calls, mock.patch.object(jobs.JobStore, "_upsert_rows", counted)
 
     def test_progress_alone_does_not_write_every_time(self):
         store = jobs.JobStore()
@@ -45,12 +48,15 @@ class JobStoreWriteRateTest(TempHomeTest):
         store = jobs.JobStore()
         job = store.create("https://example.com/v", {"id": "18", "kind": "video"},
                            "/jobs/a", "clip")
+        # The first update writes (nothing was written yet), which starts the rate
+        # window; the tick right after it is held back, and flush() is what saves it.
         store.update(job["id"], percent=41)
+        store.update(job["id"], percent=42)
         calls, patched = self.counter()
         with patched:
             store.flush()
         self.assertEqual(calls["n"], 1)
-        self.assertEqual(jobs.JobStore().get(job["id"])["percent"], 41)
+        self.assertEqual(jobs.JobStore().get(job["id"])["percent"], 42)
 
 
 class PruneTest(TempHomeTest):
