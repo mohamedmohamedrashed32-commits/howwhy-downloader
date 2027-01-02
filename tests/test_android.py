@@ -1,5 +1,6 @@
 """The Java glue against a fake jnius, so a typo cannot reach the phone."""
 import compileall
+import json
 import os
 import shutil
 import subprocess
@@ -176,11 +177,62 @@ class AndroidTest(TempHomeTest):
         android.share_content_uri("content://media/external/downloads/9", "video/mp4")
         cast = sys.modules["jnius"].cast
         names = [call.args[0] for call in cast.call_args_list]
-        self.assertEqual(names, ["android.os.Parcelable", "android.os.Parcelable"],
-                         "cast() refuses a Python str, so the label is not cast")
+        self.assertEqual(names, ["android.os.Parcelable"],
+                         "only putExtra takes a Parcelable; cast() refuses a Python str")
         for call in cast.call_args_list:
             self.assertIsInstance(call.args[1], mock.MagicMock,
                                   "only a Java object can be cast")
+
+    def test_the_clip_data_gets_the_uri_and_not_the_parcelable(self):
+        # The emulator's failure, and the reason a file sitting in MediaStore was
+        # reported as missing: newRawUri(CharSequence, Uri) was given the
+        # Parcelable cast meant for putExtra, and pyjnius refused it with
+        # TypeError("Invalid instance of 'android/os/Parcelable' passed for a
+        # 'android/net/Uri'"). The whole share sheet was skipped because of it.
+        fake = self.java(in_service=True)
+        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
+        Uri = fake.get("android.net.Uri")
+        clip = fake.get("android.content.ClipData")
+        clip.newRawUri.assert_called_once()
+        label, given = clip.newRawUri.call_args[0]
+        self.assertIsInstance(label, str, "the label is a Python string, never a cast")
+        self.assertIs(given, Uri.parse.return_value,
+                      "newRawUri must get the Uri object itself, not a Parcelable")
+
+    def test_open_refuses_when_no_player_would_take_the_file(self):
+        # The emulator answered opened:true with nothing on screen: startActivity
+        # does not raise when the intent is merely dropped, so "no exception" was
+        # being reported as "opened". Resolving first is the honest check.
+        fake = self.java(in_service=True)
+        context = fake.get("org.kivy.android.PythonService").mService
+        context.getPackageManager.return_value.resolveActivity.return_value = None
+        with self.assertRaises(android.NoPlayer):
+            android.open_content_uri("content://media/external/downloads/9", "video/mp4")
+        context.startActivity.assert_not_called()
+
+    def test_open_starts_the_viewer_when_one_resolves(self):
+        fake = self.java(in_service=True)
+        context = fake.get("org.kivy.android.PythonService").mService
+        context.getPackageManager.return_value.resolveActivity.return_value = mock.MagicMock()
+        self.assertTrue(android.open_content_uri(
+            "content://media/external/downloads/9", "video/mp4"))
+        context.startActivity.assert_called_once()
+
+    def test_the_dark_webview_colour_is_a_signed_int(self):
+        # setBackgroundColor(int) has one overload, (I)V. 0xFF09090B is
+        # 4278782219, which pyjnius boxes as a long, so the call threw
+        # "No methods called setBackgroundColor ... requested: (4278782219,)"
+        # and the WebView kept its white background behind the page.
+        fake = self.java()
+        android._paint_dark()
+        webview = fake.get("org.kivy.android.PythonActivity").mWebView
+        colours = [call.args[0] for call in webview.setBackgroundColor.call_args_list]
+        self.assertTrue(colours, "the WebView background was never set")
+        for value in colours:
+            self.assertIsInstance(value, int)
+            self.assertTrue(-2 ** 31 <= value < 2 ** 31,
+                            "a 32-bit signed int is the only thing (I)V accepts")
+            self.assertEqual(value & 0xFFFFFFFF, 0xFF09090B)
 
     def test_the_notification_receiver_is_named_with_two_strings(self):
         # setClassName(Context, String) lost to (String, String) on the phone.

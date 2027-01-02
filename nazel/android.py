@@ -271,7 +271,11 @@ def _paint_dark():
     _activity_class.mActivity.getWindow().setBackgroundDrawable(
         _autoclass("android.graphics.drawable.ColorDrawable")(OBSIDIAN))
     if _activity_class.mWebView is not None:
-        _activity_class.mWebView.setBackgroundColor(0xFF09090B)
+        # setBackgroundColor(int) takes a signed 32-bit int: 0xFF09090B is
+        # 4278782219, which pyjnius boxes as a long and cannot match (I)V, so
+        # the call failed with "No methods called setBackgroundColor". The same
+        # colour as a signed int is what the method accepts.
+        _activity_class.mWebView.setBackgroundColor(0xFF09090B - 0x100000000)
 
 
 def load_url(url):
@@ -814,10 +818,13 @@ def share_content_uri(uri, mime="*/*"):
     # which is what broke the share sheet and the log export on the phone.
     intent.putExtra(Intent_.EXTRA_STREAM, _parcelable(parsed))
     intent.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
-    # The label stays a Python string: newRawUri has one overload, so there is
-    # nothing to disambiguate, and cast() refuses a str ("Cannot convert str to
-    # jnius.JavaClass"), which is how the first attempt at this fix failed.
-    intent.setClipData(ClipData.newRawUri("", _parcelable(parsed)))
+    # newRawUri(CharSequence, Uri) wants the Uri itself. The Parcelable cast that
+    # putExtra above needs made this call throw on the phone and in the emulator:
+    # TypeError("Invalid instance of 'android/os/Parcelable' passed for a
+    # 'android/net/Uri'"), which the endpoint reported as "the file is missing".
+    # The label stays a Python string: newRawUri has one overload, and cast()
+    # refuses a str ("Cannot convert str to jnius.JavaClass").
+    intent.setClipData(ClipData.newRawUri("", parsed))
     chooser = Intent_.createChooser(intent, "مشاركة الملف")
     chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
     chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
@@ -947,7 +954,18 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
         raise
 
 
+class NoPlayer(Exception):
+    """Nothing on this device can show the file, said before starting anything."""
+
+
 def open_content_uri(uri, mime="*/*"):
+    """Start the viewer for a published file, and refuse when there is none.
+
+    startActivity returns happily when the intent was merely dropped (a
+    background start, a package that filters the type away), so "no exception"
+    was being reported to the page as "opened". Resolving first is the only way
+    to know that something is actually there to open it.
+    """
     if _context is None:
         raise OSError("Android context is not ready")
     Intent = _autoclass("android.content.Intent")
@@ -956,7 +974,26 @@ def open_content_uri(uri, mime="*/*"):
     intent.setDataAndType(Uri.parse(str(uri)), str(mime or "*/*"))
     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if not resolves_to_a_viewer(intent):
+        raise NoPlayer("مفيش مشغل على الموبايل يشغل النوع ده. جرّب مشاركته.")
     _context.startActivity(intent)
+    return True
+
+
+def resolves_to_a_viewer(intent):
+    """True when the system names an activity that would take this intent.
+
+    A None answer means nothing would open it. An exception means the question
+    could not be asked, which must not be turned into a refusal.
+    """
+    try:
+        PackageManager = _autoclass("android.content.pm.PackageManager")
+        resolved = _context.getPackageManager().resolveActivity(
+            intent, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolved is not None
+    except Exception as error:
+        log("could not resolve a viewer: %r" % (error,))
+        return True
 
 
 def open_download_stream(uri):
