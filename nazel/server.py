@@ -447,7 +447,8 @@ class Handler(BaseHTTPRequestHandler):
                             lambda: android.content_uri_exists(record.get("uri", ""))) is False:
                         raise OSError("الملف اتمسح من خارج التطبيق")
                     android.run_on_main(lambda: android.share_content_uri(
-                        record.get("uri", ""), record.get("mime", "*/*")))
+                        record.get("uri", ""), record.get("mime", "*/*"),
+                        record.get("file_name", "")))
                 else:
                     return self._json({"shared": False, "error": "المشاركة متاحة على أندرويد فقط"})
                 log("downloads share: no exception")
