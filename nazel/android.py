@@ -271,7 +271,11 @@ def _paint_dark():
     _activity_class.mActivity.getWindow().setBackgroundDrawable(
         _autoclass("android.graphics.drawable.ColorDrawable")(OBSIDIAN))
     if _activity_class.mWebView is not None:
-        _activity_class.mWebView.setBackgroundColor(0xFF09090B)
+        # setBackgroundColor(int) takes a signed 32-bit int: 0xFF09090B is
+        # 4278782219, which pyjnius boxes as a long and cannot match (I)V, so
+        # the call failed with "No methods called setBackgroundColor". The same
+        # colour as a signed int is what the method accepts.
+        _activity_class.mWebView.setBackgroundColor(0xFF09090B - 0x100000000)
 
 
 def load_url(url):
@@ -814,10 +818,13 @@ def share_content_uri(uri, mime="*/*"):
     # which is what broke the share sheet and the log export on the phone.
     intent.putExtra(Intent_.EXTRA_STREAM, _parcelable(parsed))
     intent.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
-    # The label stays a Python string: newRawUri has one overload, so there is
-    # nothing to disambiguate, and cast() refuses a str ("Cannot convert str to
-    # jnius.JavaClass"), which is how the first attempt at this fix failed.
-    intent.setClipData(ClipData.newRawUri("", _parcelable(parsed)))
+    # newRawUri(CharSequence, Uri) wants the Uri itself. The Parcelable cast that
+    # putExtra above needs made this call throw on the phone and in the emulator:
+    # TypeError("Invalid instance of 'android/os/Parcelable' passed for a
+    # 'android/net/Uri'"), which the endpoint reported as "the file is missing".
+    # The label stays a Python string: newRawUri has one overload, and cast()
+    # refuses a str ("Cannot convert str to jnius.JavaClass").
+    intent.setClipData(ClipData.newRawUri("", parsed))
     chooser = Intent_.createChooser(intent, "مشاركة الملف")
     chooser.addFlags(Intent_.FLAG_ACTIVITY_NEW_TASK)
     chooser.addFlags(Intent_.FLAG_GRANT_READ_URI_PERMISSION)
