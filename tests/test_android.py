@@ -30,6 +30,10 @@ class FakeJava:
         self.module.cast = mock.Mock(side_effect=lambda name, value: value)
 
     def get(self, name):
+        if name == "java.lang.String":
+            # the real class turns a Python str into a Java String; the fake keeps
+            # the text so a test can still read the words on a button
+            return lambda text="": str(text)
         return self.classes.setdefault(name, mock.MagicMock(name=name))
 
 
@@ -241,7 +245,11 @@ class AndroidTest(TempHomeTest):
         self.assertEqual(len(set(ids)), 3, "two jobs must not share a notification id")
         service.startForeground.assert_called()
         builder = fake.get("android.app.Notification$Builder").return_value
-        labels = [call[0][1] for call in builder.addAction.call_args_list]
+        # A button is either a Notification.Action (the form Android took on the
+        # emulator) or the three-argument addAction; the labels live in both.
+        action = fake.get("android.app.Notification$Action")
+        labels = [call[0][1] for call in action.Builder.call_args_list]
+        labels += [call[0][1] for call in builder.addAction.call_args_list if len(call[0]) == 3]
         self.assertIn("إيقاف", labels)
         self.assertIn("استكمال", labels)
         self.assertIn("إلغاء", labels)
@@ -684,3 +692,48 @@ class AppClassLookupTest(unittest.TestCase):
             with self.assertRaises(LookupError):
                 android.app_class("com.nazel.downloader.NativeDownloader")
         self.assertTrue(any("PathClassLoader[DexPathList]" in line for line in lines), lines)
+
+
+class NotificationActionTest(TempHomeTest):
+    """The notification's buttons are how a phone pauses or cancels a download."""
+
+    def java(self):
+        fake = FakeJava(True)
+        patcher = mock.patch.dict(sys.modules, {"jnius": fake.module})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("_activity_class", "_context", "_service", "_loader", "_main_thread"):
+            reset = mock.patch.object(android, name, None)
+            reset.start()
+            self.addCleanup(reset.stop)
+        cache = mock.patch.object(android, "_app_classes", {})
+        cache.start()
+        self.addCleanup(cache.stop)
+        android.init()
+        return fake
+
+    def test_the_action_is_added_when_the_direct_call_is_refused(self):
+        fake = self.java()
+        builder = mock.MagicMock(name="builder")
+        builder.addAction.side_effect = [Exception("No methods called addAction"), None]
+        added = android._add_action(builder, 42, "إيقاف", mock.MagicMock(name="pending"))
+        self.assertTrue(added)
+        self.assertEqual(builder.addAction.call_count, 2)
+        # the first attempt is the Notification.Action object, the second the three
+        # arguments: both routes are tried before a button is given up on
+        self.assertEqual(len(builder.addAction.call_args_list[0].args), 1)
+        self.assertEqual(len(builder.addAction.call_args_list[1].args), 3)
+
+    def test_the_direct_call_is_used_when_it_works(self):
+        fake = self.java()
+        builder = mock.MagicMock(name="builder")
+        self.assertTrue(android._add_action(builder, 42, "إلغاء", mock.MagicMock(name="pending")))
+        self.assertEqual(builder.addAction.call_count, 1)
+
+    def test_a_refused_action_is_said_out_loud_and_does_not_raise(self):
+        fake = self.java()
+        builder = mock.MagicMock(name="builder")
+        builder.addAction.side_effect = Exception("No methods called addAction")
+        with mock.patch.object(android, "log") as said:
+            self.assertFalse(android._add_action(builder, 42, "إيقاف", mock.MagicMock(name="pending")))
+        self.assertTrue(any("unavailable" in str(call) for call in said.call_args_list))
