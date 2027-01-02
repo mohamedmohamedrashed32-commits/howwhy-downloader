@@ -6,15 +6,18 @@ from nazel import settings
 
 class SettingsTest(TempHomeTest):
     def test_defaults_and_persistence(self):
-        self.assertEqual(settings.get(), {"max_workers": 2, "download_folder": "Nazel",
+        self.assertEqual(settings.get(), {"max_workers": 3, "download_folder": "Nazel",
                                           "default_quality": "best", "wifi_only": False})
         saved = settings.update(4, "My Clips/2026")
         self.assertEqual(saved, {"max_workers": 4, "download_folder": "My Clips/2026",
                                  "default_quality": "best", "wifi_only": False})
         self.assertEqual(settings.get(), saved)
 
-    def test_worker_count_is_limited_to_one_through_four(self):
-        for value in (0, 5, "bad"):
+    def test_worker_count_is_limited_to_one_through_six(self):
+        # 2.5.0 raised the default to three and the ceiling to six
+        # (nazel/settings.py:9 and :14), which is the change that lets him run more
+        # downloads at once.
+        for value in (0, 7, "bad"):
             with self.assertRaises(ValueError):
                 settings.update(value, None)
 
