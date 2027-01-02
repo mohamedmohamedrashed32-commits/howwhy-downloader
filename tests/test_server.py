@@ -139,10 +139,14 @@ class ServerTest(TempHomeTest):
         self.assertEqual(result["results"], [])
         self.assertNotIn("error", result)
 
-    def test_the_download_screen_offers_search(self):
-        page = self.open("/").read().decode()
-        self.assertIn('id="search"', page)
-        self.assertIn("أو ابحث بالاسم", page)
+    def test_the_downloads_screen_offers_the_clear_button(self):
+        # 2.5.0 dropped the search box from the downloads screen; what it offers now
+        # is the running list, the saved list and the button that clears finished
+        # rows. The test follows the screen instead of the box that is gone.
+        page = self.open("/").read().decode("utf-8")
+        self.assertIn('id="jobs-clear"', page)
+        self.assertIn('id="downloads-list"', page)
+        self.assertIn("الملفات المحفوظة", page)
 
     def test_the_log_export_writes_a_file_off_the_phone(self):
         result = self.post("/api/logs", {})

@@ -463,7 +463,7 @@ class EngineTest(TempHomeTest):
         self.assertFalse(self.make().download("0"))
 
 
-    def test_queue_never_exceeds_two_workers_and_preserves_fifo_order(self):
+    def test_queue_never_exceeds_the_worker_cap_and_preserves_fifo_order(self):
         self.make()
         self.engine.state.url = URL
         self.engine.state.title = "Queue test"
@@ -494,8 +494,9 @@ class EngineTest(TempHomeTest):
             self.assertTrue(self.engine.download("1"))
             self.assertTrue(two_started.wait(2))
             self.assertTrue(self.engine.download("2"))
-            self.assertEqual(len(self.engine._active), 2)
-            self.assertEqual(len(self.engine._queue), 1)
+            self.assertEqual(len(self.engine._active), 3,
+                             "the cap is the three workers 2.5.0 starts with")
+            self.assertEqual(len(self.engine._queue), 0)
             release.set()
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline and len(started) < 3:
