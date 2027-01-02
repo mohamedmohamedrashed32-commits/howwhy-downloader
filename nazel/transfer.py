@@ -8,6 +8,7 @@ import re
 import urllib.request
 from pathlib import Path
 
+from . import cookies as _cookies  # noqa: F401  (installs the safe redirect rule)
 from .logs import log
 
 PARTIAL_SUFFIXES = {".part", ".ytdl", ".tmp"}
@@ -44,6 +45,8 @@ def probe_size(url, headers=None, timeout=SIZE_TIMEOUT):
             match = CONTENT_RANGE.search(response.headers.get("Content-Range") or "")
             if match:
                 return int(match.group(1))
+            if getattr(response, "status", 200) == 206:
+                return 0  # that length is the one byte asked for, not the file
             return int(response.headers.get("Content-Length") or 0)
     except Exception as error:
         log("size probe failed: %s" % (detail(error)[:120],))
@@ -109,7 +112,9 @@ def check_control(control):
 
 def pretty_name(path, name):
     """Give the finished file the name the user saw on the page."""
-    clean = re.sub(r'[\\/:*?"<>|]+', " ", str(name or "")).strip()[:90]
+    clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(name or "")).strip().lstrip(".")[:90]
+    # File systems limit bytes, not characters: 90 emoji are over 255 bytes.
+    clean = clean.encode("utf-8")[:180].decode("utf-8", "ignore").strip()
     if not clean:
         return path
     target, number = path.with_name(clean + path.suffix), 2

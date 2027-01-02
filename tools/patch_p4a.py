@@ -225,6 +225,18 @@ def main(argv):
         raise SystemExit("manifest does not point at the network security config")
     print("patched manifest: loopback-only cleartext through the security config")
 
+    # Android 11 hides other apps unless the intents we resolve are declared;
+    # without this every "is there a player?" check answered no.
+    if "<queries>" not in text:
+        queries = "<queries>" + "".join(
+            '<intent><action android:name="android.intent.action.VIEW" />'
+            '<data android:mimeType="%s" /></intent>' % mime
+            for mime in ("video/*", "audio/*", "*/*")) + "</queries>\n    "
+        anchor = re.search(r"<application[\s>]", text)
+        if not anchor:
+            raise SystemExit("patch anchor missing: application tag for queries")
+        text = text[:anchor.start()] + queries + text[anchor.start():]
+
     # The share target is its own translucent activity: a link shared from any
     # app opens a bottom sheet over that app, never the main activity.
     if "com.nazel.downloader.ShareActivity" not in text:
@@ -237,6 +249,8 @@ def main(argv):
             "\n                <action android:name=\"android.intent.action.SEND\" />"
             "\n                <category android:name=\"android.intent.category.DEFAULT\" />"
             "\n                <data android:mimeType=\"text/plain\" />"
+            "\n                <data android:mimeType=\"video/*\" />"
+            "\n                <data android:mimeType=\"audio/*\" />"
             "\n            </intent-filter>"
             "\n        </activity>\n        ")
         if "</application>" not in text:

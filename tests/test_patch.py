@@ -285,8 +285,8 @@ class PlayerActivityPatchTest(unittest.TestCase):
         self.assertIn(pattern, python)
         self.assertIn(pattern.replace("\\", "\\\\"), java,
                       "the Java pattern is the same regex, escaped for a Java literal")
-        self.assertIn(r"[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)", python)
-        self.assertIn("[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)", java)
+        self.assertIn(r"[?&]v=([A-Za-z0-9_-]{6,20})(?![A-Za-z0-9_-])", python)
+        self.assertIn("[?&]v=([A-Za-z0-9_-]{6,20})(?![A-Za-z0-9_-])", java)
         self.assertIn("nazel.log.lock", java)
         self.assertIn("LOCK_NAME = \"nazel.log.lock\"", python)
         self.assertIn("nazel.log", java)
@@ -299,7 +299,7 @@ class PlayerActivityPatchTest(unittest.TestCase):
         native = (ROOT / "android_src" / "com" / "nazel" / "downloader"
                   / "NativeDownloader.java").read_text(encoding="utf-8")
         self.assertIn("NazelLog.line(\"native transfer failed: \"", native)
-        self.assertEqual(native.count("fail("), 15,
+        self.assertEqual(native.count("fail("), 17,
                          "every failure assignment goes through fail(); the last one "
                          "is the worker's own catch, which used to die silently")
         self.assertNotIn('error = "ال', native,

@@ -1,30 +1,26 @@
-"""Persistent index of files published by Nazel (not a scan cache)."""
-import json
-import threading
+"""Persistent SQLite index of files published by Nazel."""
 import time
 import uuid
 
-from . import files
+from . import db
 
-STORE_FILE = "downloads.json"
-_lock = threading.RLock()
-
-
-def _read():
-    try:
-        value = json.loads(files.read_private(STORE_FILE) or "[]")
-        return value if isinstance(value, list) else []
-    except (TypeError, ValueError):
-        return []
+_FIELDS = ("id", "title", "file_name", "uri", "path", "mime", "size",
+           "kind", "state", "percent", "created_at", "updated_at", "error")
 
 
-def _write(items):
-    files.write_private(STORE_FILE, json.dumps(items, ensure_ascii=False))
+def _row_to_dict(row):
+    if row is None:
+        return None
+    return {k: row[k] for k in _FIELDS}
 
 
 def list_downloads():
-    with _lock:
-        return [dict(item) for item in _read()]
+    with db.lock():
+        conn = db.get_conn()
+        rows = conn.execute(
+            "SELECT * FROM downloads ORDER BY created_at DESC, rowid DESC"
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
 
 
 def add(title, published, kind):
@@ -39,27 +35,39 @@ def add(title, published, kind):
         "mime": str(published.get("mime") or "application/octet-stream"),
         "size": int(published.get("size") or 0),
         "kind": "audio" if kind == "audio" else "video",
-        "state": "done", "percent": 100,
-        "created_at": now, "updated_at": now,
+        "state": "done",
+        "percent": 100,
+        "created_at": now,
+        "updated_at": now,
         "error": "",
     }
-    with _lock:
-        items = _read()
-        items.insert(0, record)
-        _write(items)
+    with db.lock():
+        conn = db.get_conn()
+        conn.execute(
+            """
+            INSERT INTO downloads (
+                id, title, file_name, uri, path, mime, size, kind,
+                state, percent, created_at, updated_at, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            tuple(record[k] for k in _FIELDS),
+        )
+        conn.commit()
     return dict(record)
 
 
 def get(download_id):
-    with _lock:
-        return next((dict(x) for x in _read() if x.get("id") == str(download_id)), None)
+    with db.lock():
+        conn = db.get_conn()
+        row = conn.execute(
+            "SELECT * FROM downloads WHERE id = ?", (str(download_id),)
+        ).fetchone()
+        return _row_to_dict(row)
 
 
 def remove(download_id):
-    with _lock:
-        items = _read()
-        kept = [x for x in items if x.get("id") != str(download_id)]
-        if len(kept) == len(items):
-            return False
-        _write(kept)
-        return True
+    with db.lock():
+        conn = db.get_conn()
+        cur = conn.execute("DELETE FROM downloads WHERE id = ?", (str(download_id),))
+        conn.commit()
+        return cur.rowcount > 0

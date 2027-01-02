@@ -17,7 +17,7 @@
       <h2>Nazel</h2>
       <span>نزّل الفيديو أو الصوت</span>
     </div>
-    <span class="nz-ver">2.4</span>
+    <span class="nz-ver">2.5</span>
   </header>
 
   <div id="offline" class="nz-offline hidden">مفيش اتصال بالسيرفر، بيحاول تاني</div>
@@ -27,32 +27,24 @@
     <div class="nz-surface pad">
       <div class="nz-input-label">
         <span>رابط التحميل</span>
-        <small>YouTube · Facebook · Instagram</small>
+        <small>YouTube · TikTok · Facebook · Instagram</small>
       </div>
       <div class="nz-url-box">
         <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…" aria-label="الرابط">
         <button class="nz-icon-btn" id="url-clear" title="مسح" aria-label="مسح الرابط">
           <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
+        <button class="nz-icon-btn" id="url-paste" title="لصق" aria-label="لصق الرابط">
+          <svg viewBox="0 0 24 24"><path d="M9 4h6v3H9zM9 5H6v15h12V5h-3"/></svg>
+        </button>
         <button class="nz-icon-btn primary" id="scan" title="فحص" aria-label="فحص الرابط">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
         </button>
-      </div>
-      <div class="nz-progress">
-        <div class="nz-bar"><i id="bar" style="width:0%"></i></div>
-        <span class="nz-pct" id="progress-number" dir="ltr">0%</span>
       </div>
       <div class="nz-status">
         <span class="nz-sdot idle" id="status-dot"></span>
         <span id="status" aria-live="polite"></span>
       </div>
-      <div class="nz-search-row">
-        <input id="search" type="search" autocomplete="off" placeholder="أو ابحث بالاسم" aria-label="بحث">
-        <button class="nz-icon-btn" id="search-go" title="بحث" aria-label="بحث">
-          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-        </button>
-      </div>
-      <div id="search-results" class="nz-search-results hidden"></div>
       <div id="feedback" class="nz-hint" aria-live="polite"></div>
     </div>
 
@@ -102,6 +94,7 @@
           <h3>الجارية</h3>
           <small>شغالة وموقوفة</small>
         </div>
+        <button class="nz-pill ghost hidden" id="jobs-clear" type="button">مسح المنتهية</button>
         <span class="nz-count" id="count-jobs">0</span>
       </div>
       <div id="jobs-list"></div>
@@ -152,8 +145,10 @@
         <select class="nz-select" id="max-workers">
           <option value="1">1 تنزيل</option>
           <option value="2">2 تنزيل</option>
-          <option value="3">3 تنزيلات</option>
+          <option value="3" selected>3 تنزيلات</option>
           <option value="4">4 تنزيلات</option>
+          <option value="5">5 تنزيلات</option>
+          <option value="6">6 تنزيلات</option>
         </select>
       </div>
       <div>
@@ -218,7 +213,7 @@
     <div class="nz-surface nz-about">
       <div>
         <strong>Nazel</strong>
-        <small>الإصدار 2.4.0</small>
+        <small>الإصدار 2.5.0</small>
       </div>
       <span class="nz-about-badge">N</span>
     </div>

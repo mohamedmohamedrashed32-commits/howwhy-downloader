@@ -2,7 +2,7 @@ package com.nazel.downloader;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.media.MediaPlayer;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -10,37 +10,35 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.MediaController;
 import android.widget.TextView;
-import android.widget.VideoView;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
 
 /**
- * The platform player: one VideoView with the system's own controls.
- *
- * <p>The page's WebView player exists for a file the platform cannot decode; this
- * activity is what a tap plays. It keeps exactly one MediaPlayer alive (owned by
- * the VideoView), releases it in {@link #onDestroy()}, and only when the platform
- * reports a decode error does it hand the file to an external player.
- *
- * <p>Leaving the player and coming back keeps the position, and it resumes only
- * if it was playing: a video the user paused stays paused.
+ * Media3 / ExoPlayer video player with persistent breakpoint resume and clean
+ * fallback to an external player when a codec cannot be decoded locally.
  */
 public final class PlayerActivity extends Activity {
 
     public static final String EXTRA_TITLE = "title";
 
+    private static final String PREFS_NAME = "nazel_player_prefs";
     private static final String STATE_POSITION = "position";
     private static final String STATE_PLAYING = "wasPlaying";
 
-    private VideoView video;
-    private FrameLayout root;
+    private ExoPlayer player;
+    private PlayerView playerView;
     private TextView message;
     private Uri source;
+    private String sourceKey;
     private String mime = "*/*";
-    private int position;
-    // A tap on a download starts playing; after that the user's own choice rules.
+    private long position;
     private boolean wasPlaying = true;
-    private boolean prepared;
+    private SharedPreferences prefs;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -48,17 +46,25 @@ public final class PlayerActivity extends Activity {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        root = new FrameLayout(this);
-        video = new VideoView(this);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(android.graphics.Color.BLACK);
+
+        playerView = new PlayerView(this);
+        playerView.setUseController(true);
+        playerView.setKeepScreenOn(true);
+
         message = new TextView(this);
         message.setVisibility(View.GONE);
+        message.setTextColor(android.graphics.Color.WHITE);
         message.setText("مش قادر أشغل الملف ده بالمشغل الداخلي.");
 
         FrameLayout.LayoutParams fill = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         fill.gravity = Gravity.CENTER;
-        root.addView(video, fill);
+        root.addView(playerView, fill);
+
         FrameLayout.LayoutParams notice = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         notice.gravity = Gravity.CENTER;
@@ -72,6 +78,7 @@ public final class PlayerActivity extends Activity {
             return;
         }
         source = Uri.parse(value);
+        sourceKey = "pos:" + value;
         String type = intent.getType();
         if (type != null && !type.isEmpty()) {
             mime = type;
@@ -81,42 +88,54 @@ public final class PlayerActivity extends Activity {
             setTitle(title);
         }
 
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (state != null) {
-            position = state.getInt(STATE_POSITION, 0);
+            position = state.getLong(STATE_POSITION, 0L);
             wasPlaying = state.getBoolean(STATE_PLAYING, false);
+        } else {
+            position = Math.max(0L, prefs.getLong(sourceKey, 0L));
+            wasPlaying = true;
         }
 
-        MediaController controls = new MediaController(this);
-        controls.setAnchorView(video);
-        video.setMediaController(controls);
-        video.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-            public void onPrepared(MediaPlayer player) {
-                player.setScreenOnWhilePlaying(true);
-                prepared = true;
-                if (position > 0) {
-                    video.seekTo(position);
+        player = new ExoPlayer.Builder(this).build();
+        playerView.setPlayer(player);
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                if (playbackState == Player.STATE_ENDED && prefs != null && sourceKey != null) {
+                    position = 0L;
+                    prefs.edit().remove(sourceKey).apply();
                 }
-                if (wasPlaying) {
-                    video.start();
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                if (!isFinishing()) {
+                    fallBackToAnotherPlayer();
                 }
             }
         });
-        video.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-            public boolean onError(MediaPlayer player, int what, int extra) {
-                fallBackToAnotherPlayer();
-                return true;
-            }
-        });
-        video.setVideoURI(source);
+
+        MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(source);
+        if (!"*/*".equals(mime)) {
+            itemBuilder.setMimeType(mime);
+        }
+        player.setMediaItem(itemBuilder.build());
+        if (position > 0L) {
+            player.seekTo(position);
+        }
+        player.setPlayWhenReady(wasPlaying);
+        player.prepare();
     }
 
-    /** The platform cannot decode this file: let an installed player try. */
+    /** If Media3 cannot decode this file, hand it to an installed player. */
     private void fallBackToAnotherPlayer() {
         message.setVisibility(View.VISIBLE);
         try {
             Intent view = new Intent(Intent.ACTION_VIEW);
             view.setDataAndType(source, mime);
             view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(view);
             finish();
         } catch (Exception missing) {
@@ -124,33 +143,48 @@ public final class PlayerActivity extends Activity {
         }
     }
 
+    private void saveBreakpoint() {
+        if (player == null) {
+            return;
+        }
+        try {
+            long current = Math.max(0L, player.getCurrentPosition());
+            long duration = player.getDuration();
+            if (duration > 0L && current >= (long) (duration * 0.95)) {
+                position = 0L;
+                if (prefs != null && sourceKey != null) {
+                    prefs.edit().remove(sourceKey).apply();
+                }
+            } else {
+                position = current;
+                if (prefs != null && sourceKey != null) {
+                    prefs.edit().putLong(sourceKey, position).apply();
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Keep last known position.
+        }
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
-        // Pause, do not release: releasing here left a black screen with no
-        // player when the user came back to it. The position and the user's own
-        // play/pause state are what the return trip needs.
-        // Only a prepared player knows where it is: reading it before that would
-        // record a zero the user never chose, and the return trip would restart
-        // the video from the beginning.
-        if (video != null && prepared) {
-            rememberPosition(true);
-            wasPlaying = video.isPlaying();
-            if (wasPlaying) {
-                video.pause();
-            }
+        if (player != null) {
+            saveBreakpoint();
+            wasPlaying = player.getPlayWhenReady();
+            player.pause();
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (video != null && prepared) {
-            if (position > 0) {
-                video.seekTo(position);
+        if (player != null) {
+            if (position > 0L) {
+                player.seekTo(position);
             }
             if (wasPlaying) {
-                video.start();
+                player.play();
             }
         }
     }
@@ -158,38 +192,20 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        rememberPosition();
-        state.putInt(STATE_POSITION, position);
+        saveBreakpoint();
+        state.putLong(STATE_POSITION, position);
         state.putBoolean(STATE_PLAYING, wasPlaying);
-    }
-
-    private void rememberPosition() {
-        rememberPosition(false);
-    }
-
-    /**
-     * Take the player's position, optionally including zero.
-     *
-     * <p>Zero is usually a player that has not started, and then the position
-     * already held is the better one - but it is also where a user who went back
-     * to the beginning left the video, and that has to be remembered too.
-     */
-    private void rememberPosition(boolean includeZero) {
-        try {
-            int current = video.getCurrentPosition();
-            if (current > 0 || (includeZero && current == 0)) {
-                position = current;
-            }
-        } catch (RuntimeException ignored) {
-            // Not prepared yet: the position we already hold is the better one.
-        }
     }
 
     @Override
     protected void onDestroy() {
-        if (video != null) {
-            video.stopPlayback();
-            video = null;
+        if (player != null) {
+            saveBreakpoint();
+            if (playerView != null) {
+                playerView.setPlayer(null);
+            }
+            player.release();
+            player = null;
         }
         super.onDestroy();
     }

@@ -8,6 +8,7 @@ runtime - unlike YouTube, whose URLs are behind a challenge.
 
 import json
 import re
+from html import unescape
 from .. import cookies
 
 DOMAINS = ("facebook.com", "fb.watch", "fb.com")
@@ -18,6 +19,7 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 TIMEOUT = 20
+MAX_PAGE_BYTES = 3 * 1024 * 1024
 
 QUALITY_KEYS = (
     ("browser_native_hd_url", "hd"),
@@ -34,7 +36,7 @@ def _get(url):
     from urllib.request import Request, urlopen
     request = Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urlopen(request, timeout=TIMEOUT) as response:
-        return response.read().decode("utf-8", "replace")
+        return response.read(MAX_PAGE_BYTES).decode("utf-8", "replace")
 
 
 def _unquote(raw):
@@ -85,5 +87,5 @@ def extract(url, opener=None):
     title = ""
     match = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
     if match:
-        title = " ".join(match.group(1).split())[:120]
+        title = " ".join(unescape(match.group(1)).split())[:120]
     return {"id": "", "title": title, "formats": formats}

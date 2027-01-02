@@ -18,6 +18,7 @@ PORT_FILE = "port.txt"
 SERVICE_WAIT_SECONDS = 6.0
 SECOND_WAIT_SECONDS = 10.0
 WARMUP_DELAY_SECONDS = 10.0
+PORT_FRESH_SECONDS = 5.0
 
 COMMAND_PREFIX = "notification-command"
 DELETE_PREFIX = "delete-result"
@@ -157,13 +158,18 @@ def serve():
 
     state = State()
     state.restore()
-    cookies.refresh(state)
     worker_engine = engine.Engine(state)
-    worker_engine.sync_notifications()
     running = server.start(worker_engine, files.load_token())
     running.engine = worker_engine
-    log("milestone service-serving %.3f" % time.monotonic())
     files.write_private(PORT_FILE, "%d\n" % running.port)
+    log("milestone service-serving %.3f" % time.monotonic())
+    def _post_start():
+        try:
+            cookies.refresh(state)
+            worker_engine.sync_notifications()
+        except Exception as err:
+            log_exception("post-start init", err)
+    threading.Thread(target=_post_start, daemon=True).start()
     threading.Thread(target=_warm_up, args=(running,), daemon=True).start()
     return running
 
@@ -186,11 +192,16 @@ def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
+            # A file nobody touched lately belongs to a process that is gone, and
+            # its port may be someone else's by now.
+            if time.time() - (config.files_dir() / PORT_FILE).stat().st_mtime > PORT_FRESH_SECONDS:
+                time.sleep(0.02)
+                continue
             port = int(files.read_private(PORT_FILE).strip())
             with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                 return port
         except (ValueError, OSError, OverflowError):
-            time.sleep(0.05)
+            time.sleep(0.02)
     return 0
 
 

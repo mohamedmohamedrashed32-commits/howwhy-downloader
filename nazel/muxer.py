@@ -5,6 +5,7 @@ Errors are OSError with a message that is safe to show the user.
 """
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -39,36 +40,38 @@ def _mux_ffmpeg(video, audio, output, control_check=None):
     if not ffmpeg:
         raise OSError("محتاج ffmpeg عشان يضم الصوت للفيديو")
     check = control_check or (lambda: None)
-    process = subprocess.Popen(
-        [ffmpeg, "-v", "error", "-y", "-i", str(video), "-i", str(audio),
-         "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
-         "-movflags", "+faststart", str(output)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
-    try:
-        while process.poll() is None:
-            check()
-            time.sleep(0.1)
-        error = process.stderr.read() if process.stderr else ""
-        if process.returncode != 0:
-            raise OSError("تجهيز الملف فشل: " + error.strip()[-120:])
-    except BaseException:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                process.kill()
-        raise
-    finally:
-        if process.stderr:
-            process.stderr.close()
+    # A file, not a pipe: nothing drains a pipe while we wait, and a chatty
+    # ffmpeg would fill it and stop forever.
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(
+            [ffmpeg, "-v", "error", "-y", "-i", str(video), "-i", str(audio),
+             "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+             "-movflags", "+faststart", str(output)],
+            stdout=subprocess.DEVNULL, stderr=errors)
+        try:
+            while process.poll() is None:
+                check()
+                time.sleep(0.1)
+            if process.returncode != 0:
+                errors.seek(max(0, errors.seek(0, 2) - 4096))
+                tail = errors.read().decode("utf-8", "replace")
+                raise OSError("تجهيز الملف فشل: " + tail.strip()[-120:])
+        except BaseException:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            raise
 
 
 def _track_index(extractor, mime):
     for index in range(extractor.getTrackCount()):
         if extractor.getTrackFormat(index).getString("mime") == mime:
             return index
-    raise OSError("الملف مفيهوش تراك صوت متوافق")
+    kind = "فيديو" if mime.startswith("video/") else "صوت"
+    raise OSError("الملف مفيهوش تراك %s متوافق" % kind)
 
 
 def _mux_android(video, audio, output, control_check=None):
@@ -166,12 +169,15 @@ def _verify_android(path):
         for mime in (VIDEO_MIME, AUDIO_MIME):
             index = _track_index(check, mime)
             check.selectTrack(index)
+            # Rewind before reading sample time: Android extractors report no
+            # position until seekTo() and return -1 from getSampleSize() until a
+            # sample has actually been read.
+            check.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
             first = check.getSampleTime()
-            if first < 0 or check.getSampleSize() <= 0:
+            if first < 0:
                 raise OSError("التراك المدموج فاضي")
             firsts.append(first)
             check.unselectTrack(index)
-            check.seekTo(0, Extractor.SEEK_TO_PREVIOUS_SYNC)
     finally:
         check.release()
     if abs(firsts[0] - firsts[1]) > SYNC_TOLERANCE_US:

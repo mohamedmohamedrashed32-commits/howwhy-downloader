@@ -89,6 +89,7 @@ class State:
                 target = audio if row["kind"] == "audio" else video
                 item = {name: row[name] for name in ROW_FIELDS}
                 item["recommended"] = bool(row.get("recommended"))
+                item["job_id"] = row.get("job_id") or ""
                 target.append(item)
             return {
                 "version": self.version, "busy": self.busy, "scan_running": self.scan_running, "status": self.status,

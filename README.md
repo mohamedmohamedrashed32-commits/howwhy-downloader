@@ -6,7 +6,7 @@ on its own, and each row downloads by itself with its own progress.
 
 - Version: 2.4.0 (versionCode 2005000; see `buildozer.spec`), portrait and landscape
 - Minimum Android: 11 (API 30), target 34
-- Signed with the debug key pinned in `keystore/`; package id changes install as a separate app
+- Test builds are signed with the public debug key in `keystore/` (not for production); CI uses a private key when its secrets are set
 - License: MIT
 
 The interface is Arabic, right to left, dark glass. The app name is Nazel
@@ -91,7 +91,9 @@ There is no storage permission: finished files are published through MediaStore,
 and the app's own files live in its private directory.
 
 The app opens a local HTTP server on `127.0.0.1` only, and every route
-needs a session cookie the app sets itself. Nothing is sent anywhere else.
+needs a session cookie the app sets itself. The app's own requests go to the
+site you paste, its media hosts, and, on the share sheet, the HTTPS thumbnail
+address that site names.
 
 ## Limitations, honestly
 
@@ -108,10 +110,9 @@ needs a session cookie the app sets itself. Nothing is sent anywhere else.
 - YouTube may demand cookies at any time; the app cannot solve a bot check.
 - The APK ships no JavaScript runtime, which yt-dlp needs for full YouTube
   support, so some YouTube qualities may be missing or fail.
-- Incoming text shares are registered and hand off the extracted URL to the
-  normal scan flow. The previous floating bubble and its overlay permission
-  have been removed. The requested translucent quality-picker share panel is
-  not implemented yet; shared URLs still use the global scan state.
+- Sharing a link opens a translucent quality picker over the sending app, and
+  sharing a video or audio file saves it to Downloads. Both are implemented in
+  the source and still need verification on a device.
 - The notification cancel receiver, share target, orientation, MediaStore
   open/delete/share, and force-stop partial-file recovery still need physical-
   phone verification. Cold-start time has not yet been measured.

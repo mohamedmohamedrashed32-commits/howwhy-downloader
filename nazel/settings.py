@@ -6,16 +6,12 @@ from . import files
 
 FILE = "settings.json"
 _LOCK = threading.RLock()
-DEFAULTS = {"max_workers": 2, "download_folder": "Nazel",
+DEFAULTS = {"max_workers": 3, "download_folder": "Nazel",
             "default_quality": "best", "wifi_only": False}
-# The quality the page badges as the one to take. "best" is the balance the app
-# always picked (closest to 1080p), "highest" is the tallest the page offers,
-# a number aims at that height, "lowest" takes the smallest file.
 QUALITY_CHOICES = ("best", "highest", "2160", "1440", "1080", "720", "480", "lowest")
-# What a FAT32/sdcardfs volume refuses, and what Android's file providers
-# refuse: a name with one of these fails only after the whole download is done.
 FORBIDDEN = '<>:"|?*'
 MAX_PART = 40
+MAX_WORKERS_LIMIT = 6
 
 
 def _clean_folder(value):
@@ -38,12 +34,10 @@ def get():
         except (ValueError, TypeError, OSError):
             data = {}
         if not isinstance(data, dict):
-            # Valid JSON that is not an object (a list, a number) used to reach
-            # data.get() and take the whole settings read down with it.
             data = {}
         workers = data.get("max_workers", DEFAULTS["max_workers"])
         try:
-            workers = max(1, min(4, int(workers)))
+            workers = max(1, min(MAX_WORKERS_LIMIT, int(workers)))
         except (TypeError, ValueError):
             workers = DEFAULTS["max_workers"]
         try:
@@ -66,9 +60,9 @@ def update(max_workers=None, download_folder=None, default_quality=None, wifi_on
             try:
                 value = int(max_workers)
             except (TypeError, ValueError):
-                raise ValueError("عدد التنزيلات لازم يكون من 1 إلى 4")
-            if not 1 <= value <= 4:
-                raise ValueError("عدد التنزيلات لازم يكون من 1 إلى 4")
+                raise ValueError("عدد التنزيلات لازم يكون من 1 إلى %d" % MAX_WORKERS_LIMIT)
+            if not 1 <= value <= MAX_WORKERS_LIMIT:
+                raise ValueError("عدد التنزيلات لازم يكون من 1 إلى %d" % MAX_WORKERS_LIMIT)
             current["max_workers"] = value
         if download_folder is not None:
             current["download_folder"] = _clean_folder(download_folder)
@@ -78,6 +72,8 @@ def update(max_workers=None, download_folder=None, default_quality=None, wifi_on
                 raise ValueError("جودة غير معروفة")
             current["default_quality"] = quality
         if wifi_only is not None:
-            current["wifi_only"] = bool(wifi_only)
+            if not isinstance(wifi_only, bool):
+                raise ValueError("قيمة الواي فاي لازم تكون true أو false")
+            current["wifi_only"] = wifi_only
         files.write_private(FILE, json.dumps(current, ensure_ascii=False))
         return current

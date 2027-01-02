@@ -5,6 +5,7 @@ server in Host and carry the session cookie. /boot alone trades the token for
 the cookie; the page's JavaScript never sees either.
 """
 import json
+import os
 import re
 import secrets
 import threading
@@ -98,27 +99,39 @@ class Handler(BaseHTTPRequestHandler):
                    for p in parts if p.strip().startswith(prefix))
 
     def _consume_pending_share(self):
-        pending_screen = config.files_dir() / "pending-screen.txt"
-        try:
-            screen = pending_screen.read_text(encoding="utf-8").strip()
-            if screen:
-                pending_screen.write_text("", encoding="utf-8")
-                if screen in ("download", "downloads", "settings"):
-                    self.server.engine.state.update(pending_screen=screen)
-        except OSError:
-            pass
+        screen = self._take_file("pending-screen.txt").strip()
+        if screen in ("download", "downloads", "settings"):
+            self.server.engine.state.update(pending_screen=screen)
         # Preserve the handoff while another scan/download owns the legacy
         # single scan slot. It will be consumed on the next long-poll turn.
         if self.server.engine.scan_running:
             return
-        pending_share = config.files_dir() / "pending-share.txt"
+        shared_text = self._take_file("pending-share.txt")
+        if shared_text:
+            self.server.engine.scan(shared_text)
+
+    @staticmethod
+    def _take_file(name):
+        """Read a handoff file once.
+
+        It is renamed away before it is read, so a write that lands meanwhile
+        creates a new file instead of being erased, and only one thread wins.
+        """
+        source = config.files_dir() / name
+        taken = source.with_name("%s.%d.taken" % (name, threading.get_ident()))
         try:
-            shared_text = pending_share.read_text(encoding="utf-8")
-            if shared_text:
-                pending_share.write_text("", encoding="utf-8")
-                self.server.engine.scan(shared_text)
+            os.replace(source, taken)
         except OSError:
-            pass
+            return ""
+        try:
+            return taken.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return ""
+        finally:
+            try:
+                taken.unlink()
+            except OSError:
+                pass
 
     def do_GET(self):
         try:
@@ -227,8 +240,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if android.content_uri_exists(record.get("uri", "")) is False:
                 raise OSError("الملف اتمسح من خارج التطبيق")
-            android.play_media(record.get("uri", ""), record.get("mime", "*/*"),
-                               record.get("title", ""))
+            android.run_on_main(lambda: android.play_media(
+                record.get("uri", ""), record.get("mime", "*/*"),
+                record.get("title", "")))
             return self._json({"played": True})
         except Exception as error:
             log_exception("platform player failed", error)
@@ -264,9 +278,11 @@ class Handler(BaseHTTPRequestHandler):
             saved = android.run_on_main(
                 lambda: android.save_to_downloads(bundle, kind="log"))
             android.run_on_main(lambda: android.share_content_uri(
-                saved.get("uri", ""), saved.get("mime") or "text/plain"))
+                saved.get("uri", ""), saved.get("mime") or "text/plain",
+                saved.get("display_name", "")))
             log("log export: shared %s" % saved.get("display_name"))
-            return self._json({"shared": True, "name": saved.get("display_name", "")})
+            return self._json({"shared": True, "name": saved.get("display_name", ""),
+                               "report": report})
         except Exception as error:
             log_exception("log export failed", error)
             return self._json({"shared": False, "report": report,
@@ -284,7 +300,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, "not found")
         try:
             start, end, partial = 0, size - 1, False
-            match = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+            match = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip(),
+                             re.I)
             if match and (match.group(1) or match.group(2)):
                 first, last = match.group(1), match.group(2)
                 if first:
@@ -318,7 +335,12 @@ class Handler(BaseHTTPRequestHandler):
                 chunk = stream.read(min(65536, remaining))
                 if not chunk:
                     break
-                self.wfile.write(chunk)
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    # The player seeked or closed; that is not a failure.
+                    self.close_connection = True
+                    return
                 remaining -= len(chunk)
         finally:
             stream.close()
@@ -394,7 +416,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"saved": cookies.save(engine.state, str(payload.get("text", "")))})
         if path == "/api/cookies/clear":
             return self._json({"cleared": cookies.clear(engine.state)})
-        if path in ("/api/downloads/open", "/api/downloads/share", "/api/downloads/delete"):
+        if path in ("/api/downloads/open", "/api/downloads/play", "/api/downloads/share",
+                    "/api/downloads/delete"):
             # Diagnostics: shows whether a tap reached the service at all.
             log("downloads request %s" % path.rsplit("/", 1)[1])
         if path == "/api/downloads/play":
@@ -418,7 +441,8 @@ class Handler(BaseHTTPRequestHandler):
                             return self._json({"opened": False, "error": str(open_error)})
                         if android.is_activity_not_found(open_error):
                             android.run_on_main(lambda: android.share_content_uri(
-                                record.get("uri", ""), record.get("mime", "*/*")))
+                                record.get("uri", ""), record.get("mime", "*/*"),
+                                record.get("file_name", "")))
                             return self._json({"opened": False, "shared": True,
                                                "error": "مفيش مشغل مناسب؛ فتحت قائمة المشاركة"})
                         raise
@@ -498,6 +522,14 @@ class Handler(BaseHTTPRequestHandler):
                 # than telling the user the file is gone when it is not.
                 return self._json({"deleted": False, "kept_file": True,
                                    "error": "مقدرتش أمسح الملف من التطبيق (%s)." % _reason(error)})
+        if path == "/api/clipboard":
+            if not config.IS_ANDROID:
+                return self._json({"text": ""})
+            try:
+                return self._json({"text": android.run_on_main(android.clipboard_text)})
+            except Exception as error:
+                log("clipboard read failed: %r" % (error,))
+                return self._json({"text": "", "error": "مقدرتش أقرا الحافظة"})
         if path == "/api/search":
             query = str(payload.get("query", ""))[:120]
             try:

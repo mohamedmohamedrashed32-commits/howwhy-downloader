@@ -8,7 +8,6 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,7 +28,7 @@ import java.util.List;
  */
 public final class NativeDownloader {
 
-    private static final int MAX_SEGMENTS = 4;
+    private static final int MAX_SEGMENTS = 6;
     // aria2's own floor: a split below this is not worth a connection.
     private static final long MIN_SEGMENT_BYTES = 8L << 20;
     private static final long CHECKPOINT_MS = 800L;
@@ -38,6 +37,7 @@ public final class NativeDownloader {
     private static final int TIMEOUT_MS = 20000;
     private static final int BUFFER_BYTES = 64 * 1024;
     private static final int ATTEMPTS = 3;
+    private static final int MAX_REDIRECTS = 5;
     private static final String STATE_VERSION = "nazel-segments-2";
     private static final String OLD_STATE_VERSION = "nazel-segments-1";
     private static final java.util.regex.Pattern CONTENT_RANGE =
@@ -51,9 +51,9 @@ public final class NativeDownloader {
     private volatile boolean pauseRequested = false;
     // One per segment worker: a cancel has to drop all of them, and the first
     // worker to finish must not clear the handle the others are still using.
-    private final java.util.Set<HttpURLConnection> live =
+    private final java.util.Set<OkHttpStream> live =
             java.util.Collections.newSetFromMap(
-                    new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
+                    new java.util.concurrent.ConcurrentHashMap<OkHttpStream, Boolean>());
     private volatile boolean cancelRequested = false;
     private volatile boolean running = false;
 
@@ -100,7 +100,7 @@ public final class NativeDownloader {
         // Without this the cancel waits for the transfer: the flag is only read
         // between reads, and a stalled connection never gives one. Every worker
         // holds its own connection, so every one of them has to be dropped.
-        for (HttpURLConnection open : new java.util.ArrayList<HttpURLConnection>(live)) {
+        for (OkHttpStream open : new java.util.ArrayList<OkHttpStream>(live)) {
             try {
                 open.disconnect();
             } catch (Exception ignored) {
@@ -242,10 +242,14 @@ public final class NativeDownloader {
     }
 
     private Probe probe() throws IOException {
-        HttpURLConnection connection = open(url);
+        OkHttpStream connection = connect(url, "bytes=0-0");
         try {
-            connection.setRequestProperty("Range", "bytes=0-0");
             int code = connection.getResponseCode();
+            if (code == 403 || code == 405 || code == 416) {
+                release(connection);
+                connection = connect(url, null);
+                code = connection.getResponseCode();
+            }
             if (code >= 400) {
                 throw new IOException("HTTP " + code + " " + url);
             }
@@ -265,13 +269,22 @@ public final class NativeDownloader {
             // the transfer runs as one unknown-length stream.
             return probe;
         } finally {
-            connection.disconnect();
+            release(connection);
         }
     }
 
     private void plan(boolean ranged) {
-        // Start with one connection and let run() carve the rest while the link
-        // proves it can use them. A fixed split cannot know the link.
+        if (ranged && total >= (16L << 20)) {
+            int parts = (int) Math.min(4L, Math.max(2L, total / MIN_SEGMENT_BYTES));
+            long chunk = total / parts;
+            long cursor = 0L;
+            for (int i = 0; i < parts; i++) {
+                long end = (i == parts - 1) ? (total - 1L) : (cursor + chunk - 1L);
+                segments.add(new Segment(cursor, end, 0L));
+                cursor = end + 1L;
+            }
+            return;
+        }
         segments.add(new Segment(0L, (ranged && total > 0L) ? total - 1L : -1L, 0L));
     }
 
@@ -371,7 +384,10 @@ public final class NativeDownloader {
             if (segment.end < 0L || segment.complete()) {
                 continue;
             }
-            long left = segment.end - (segment.start + segment.done) + 1L;
+            long left;
+            synchronized (segment) {
+                left = segment.end - (segment.start + segment.done) + 1L;
+            }
             if (left >= 2L * MIN_SEGMENT_BYTES
                     && (biggest == null || left > biggest.end - biggest.start)) {
                 biggest = segment;
@@ -380,14 +396,21 @@ public final class NativeDownloader {
         if (biggest == null) {
             return null;
         }
-        long tail = Math.max(MIN_SEGMENT_BYTES,
-                             (biggest.end - (biggest.start + biggest.done) + 1L) / 2L);
-        long cut = biggest.end - tail;
-        if (cut < biggest.start + biggest.done) {
-            return null;
+        long oldEnd;
+        long cut;
+        synchronized (biggest) {
+            long left = biggest.end - (biggest.start + biggest.done) + 1L;
+            if (left < 2L * MIN_SEGMENT_BYTES) {
+                return null;
+            }
+            long tail = Math.max(MIN_SEGMENT_BYTES, left / 2L);
+            cut = biggest.end - tail;
+            if (cut < biggest.start + biggest.done) {
+                return null;
+            }
+            oldEnd = biggest.end;
+            biggest.end = cut;
         }
-        long oldEnd = biggest.end;
-        biggest.end = cut;
         Segment carved = new Segment(cut + 1L, oldEnd, 0L);
         segments.add(carved);
         saveState();
@@ -440,15 +463,11 @@ public final class NativeDownloader {
             if (cancelRequested || pauseRequested || !error.isEmpty()) {
                 return;
             }
-            HttpURLConnection connection = null;
+            OkHttpStream connection = null;
             RandomAccessFile file = null;
             try {
-                connection = open(url);
-                live.add(connection);
-                if (ranged && segment.end >= 0L) {
-                    long from = segment.start + segment.done;
-                    connection.setRequestProperty("Range", "bytes=" + from + "-" + segment.end);
-                }
+                connection = connect(url, ranged && segment.end >= 0L
+                        ? "bytes=" + (segment.start + segment.done) + "-" + segment.end : null);
                 int code = connection.getResponseCode();
                 if (code >= 400) {
                     segment.failure = "HTTP " + code;
@@ -509,26 +528,33 @@ public final class NativeDownloader {
                 byte[] buffer = new byte[BUFFER_BYTES];
                 long since = System.currentTimeMillis();
                 int read;
+                boolean carvedAway = false;
                 while ((read = stream.read(buffer)) > 0) {
                     if (cancelRequested || pauseRequested) {
                         saveState();
                         return;
                     }
-                    if (segment.end >= 0L) {
-                        // The grower may have carved this range's tail away while
-                        // this request was in flight: never write past the end it
-                        // now has, or the two ranges overwrite each other.
-                        long room = segment.end - (segment.start + segment.done) + 1L;
-                        if (room <= 0L) {
-                            saveState();
-                            return;
+                    long writePos;
+                    synchronized (segment) {
+                        writePos = segment.start + segment.done;
+                        if (segment.end >= 0L) {
+                            // The grower may have carved this range's tail away while
+                            // this request was in flight: never write past the end it
+                            // now has, or the two ranges overwrite each other.
+                            long room = segment.end - writePos + 1L;
+                            if (room <= 0L) {
+                                // Saved outside the lock: saveState and carveTail
+                                // take this object's lock first, then a segment's.
+                                carvedAway = true;
+                                break;
+                            }
+                            if (read > room) {
+                                read = (int) room;
+                            }
                         }
-                        if (read > room) {
-                            read = (int) room;
-                        }
+                        file.write(buffer, 0, read);
+                        segment.done += read;
                     }
-                    file.write(buffer, 0, read);
-                    segment.done += read;
                     downloaded.addAndGet(read);
                     long now = System.currentTimeMillis();
                     if (now - since >= CHECKPOINT_MS) {
@@ -536,7 +562,31 @@ public final class NativeDownloader {
                         since = now;
                     }
                 }
+                try {
+                    file.getFD().sync();
+                } catch (IOException ignored) {
+                    // best effort before checkpointing completion
+                }
                 saveState();
+                if (carvedAway) {
+                    return;
+                }
+                if (segment.end < 0L && total <= 0L) {
+                    // Nobody named a size, so the framing has to prove the end:
+                    // a length that was met, or a finished chunked body.
+                    long declared = parseLong(connection.getHeaderField("Content-Length"), -1L);
+                    boolean chunked = "chunked".equalsIgnoreCase(
+                            connection.getHeaderField("Transfer-Encoding"));
+                    if (declared < 0L && !chunked) {
+                        fail("السيرفر ماقالش حجم الملف، فمقدرتش أتأكد إنه كامل");
+                        return;
+                    }
+                    if (declared >= 0L && segment.done < declared) {
+                        attempt++;
+                        backoff(attempt);
+                        continue;
+                    }
+                }
                 if (segment.end < 0L) {
                     // The stream ended and nobody said how long it would be:
                     // what arrived is the file. Without this the segment can
@@ -615,9 +665,13 @@ public final class NativeDownloader {
             fail("الملف مانزلش كامل");
             return false;
         }
-        if (total > 0L && partFile.isFile() && partFile.length() != total) {
+        if (total > 0L && (!partFile.isFile() || partFile.length() != total)) {
             // A counter can agree with itself while the file on disk does not.
             fail("حجم الملف على الجهاز مش مطابق");
+            return false;
+        }
+        if (total <= 0L && (!partFile.isFile() || partFile.length() <= 0L)) {
+            fail("الملف فاضي أو مش موجود");
             return false;
         }
         String path = partFile.getAbsolutePath();
@@ -638,7 +692,7 @@ public final class NativeDownloader {
     }
 
     /** start, end and total of a Content-Range answer, or null when it is missing or malformed. */
-    private static long[] contentRange(HttpURLConnection connection) {
+    private static long[] contentRange(OkHttpStream connection) {
         String header = connection.getHeaderField("Content-Range");
         if (header == null) {
             return null;
@@ -656,25 +710,24 @@ public final class NativeDownloader {
         return new long[] {start, end, size};
     }
 
-    private HttpURLConnection open(String address) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
-        connection.setConnectTimeout(TIMEOUT_MS);
-        connection.setReadTimeout(TIMEOUT_MS);
-        connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        if (!userAgent.isEmpty()) {
-            connection.setRequestProperty("User-Agent", userAgent);
-        }
-        if (!referer.isEmpty()) {
-            connection.setRequestProperty("Referer", referer);
-        }
-        if (!cookie.isEmpty()) {
-            connection.setRequestProperty("Cookie", cookie);
-        }
+    /**
+     * Connect and answer, following redirects by hand: the platform would carry
+     * the Cookie header to whatever host the server names.
+     */
+    private OkHttpStream connect(String address, String range) throws IOException {
+        OkHttpStream connection = OkHttpStream.open(address, range, userAgent, referer, cookie);
+        live.add(connection);
         return connection;
     }
 
-    private static String tagOf(HttpURLConnection connection) {
+    private void release(OkHttpStream finished) {
+        finished.disconnect();
+        live.remove(finished);
+    }
+
+
+
+    private static String tagOf(OkHttpStream connection) {
         String etag = connection.getHeaderField("ETag");
         if (etag != null && !etag.isEmpty()) {
             return etag.replace('\n', ' ').replace('\r', ' ');
@@ -692,6 +745,14 @@ public final class NativeDownloader {
         if (stateFile == null) {
             return;
         }
+        // Counts are taken first and the bytes forced to disk after: the state
+        // must never claim more than a sudden kill would leave in the file.
+        StringBuilder ranges = new StringBuilder();
+        for (Segment segment : segments) {
+            ranges.append("seg=").append(segment.start).append(' ').append(segment.end)
+                    .append(' ').append(segment.done).append('\n');
+        }
+        int count = segments.size();
         File temp = new File(stateFile.getAbsolutePath() + ".tmp");
         BufferedWriter writer = null;
         try {
@@ -701,11 +762,9 @@ public final class NativeDownloader {
             writer.write("\ntotal=" + total);
             writer.write("\ntag=" + tag);
             writer.write("\nranged=" + (ranged ? "1" : "0"));
-            writer.write("\nsegments=" + segments.size());
+            writer.write("\nsegments=" + count);
             writer.write("\n");
-            for (Segment segment : segments) {
-                writer.write("seg=" + segment.start + " " + segment.end + " " + segment.done + "\n");
-            }
+            writer.write(ranges.toString());
             writer.close();
             writer = null;
             // Rename over the old file in one step: deleting it first meant a
@@ -757,7 +816,7 @@ public final class NativeDownloader {
                 return false;
             }
         }
-        return !"-".equals(tag);
+        return true;
     }
 
     /**

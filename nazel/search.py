@@ -27,7 +27,7 @@ def _clean(entry):
 
 
 def results(query, limit=MAX_RESULTS, options=None):
-    """Search results for `query`, best first; [] when nothing came back."""
+    """Search results for `query`, best first; [] when nothing came back, raises on failure."""
     text = " ".join(str(query or "").split())
     if not text:
         return []
@@ -44,7 +44,8 @@ def results(query, limit=MAX_RESULTS, options=None):
                                     download=False)
     except Exception as error:
         log_exception("search failed", error)
-        return []
+        # A failure is not "no results": the route turns it into a message.
+        raise
     entries = (info or {}).get("entries") or []
     found = []
     for entry in entries:

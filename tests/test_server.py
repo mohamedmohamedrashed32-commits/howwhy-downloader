@@ -391,7 +391,7 @@ class ServerTest(TempHomeTest):
             result = self.post("/api/downloads/open", {"id": record["id"]})
         self.assertFalse(result["opened"])
         self.assertTrue(result["shared"])
-        share.assert_called_once_with(record["uri"], "video/mp4")
+        share.assert_called_once_with(record["uri"], "video/mp4", "clip.mp4")
 
     def test_url_sync_endpoint_clears_results_and_is_cookie_protected(self):
         state = self.server.engine.state

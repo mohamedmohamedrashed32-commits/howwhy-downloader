@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import android, config, cookies, extract, formats, jobs, muxer, native, publish, queue, sites, settings
+from . import android, config, cookies, downloads, extract, formats, jobs, muxer, native, publish, queue, sites, settings
 from .logs import MediaLogger, log, log_exception
 from .transfer import (CancelRequested, PauseRequested, check_control,
                        detail as _detail, ensure_media, expired_url, pretty_name,
@@ -33,6 +33,24 @@ def extract_url(text):
     except ValueError:
         return ""
     return candidate
+
+
+def safe_thumbnail(value):
+    """A page chooses this URL and the WebView fetches it: public https only."""
+    url = str(value or "")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".").lower()
+        if parts.scheme != "https" or parts.username or parts.password or parts.port not in (None, 443):
+            return ""
+    except ValueError:
+        return ""
+    # No bare names, local zones or IP literals (in any notation).
+    last = host.rsplit(".", 1)[-1]
+    if ("." not in host or ":" in host or last in ("local", "localhost", "internal", "lan")
+            or not last[:1].isalpha()):
+        return ""
+    return url
 
 
 def clean_staging():
@@ -72,6 +90,8 @@ class Engine:
         self._scan_running = False
         self._scan_epoch = 0
         self._extract_lock = threading.Lock()
+        self._url_locks = {}
+        self._url_locks_guard = threading.Lock()
         self._direct = {}  # format id -> {"url", "ext", "headers"} from the fallback path
         self._plain = {}   # format id -> {"url", "headers"} for a direct http(s) stream
         # url -> {format id -> stream}: a format id repeats across videos, so the
@@ -81,11 +101,13 @@ class Engine:
         self._shares = {}
         (config.files_dir() / "staging").mkdir(parents=True, exist_ok=True)
         self._reconcile_rows()
-        # Only jobs interrupted by process death are auto-resumed. A deliberate
-        # pause or a network failure remains paused until the user resumes it.
+        # Jobs still waiting their turn, and jobs interrupted by process death,
+        # go back in line (oldest first). A deliberate pause or a network failure
+        # remains paused until the user resumes it.
         self._queue.extend(
             job["id"] for job in self.job_store.list()
-            if job["state"] == "paused" and job.get("error") == jobs.INTERRUPTED_ERROR
+            if job["state"] == "queued"
+            or (job["state"] == "paused" and job.get("error") == jobs.INTERRUPTED_ERROR)
         )
         if self._queue:
             self._dispatch_locked()
@@ -112,6 +134,16 @@ class Engine:
                         row["percent"] = int(job["percent"] or 0)
                         row["job_id"] = job["id"]
             self.state._bump()
+
+
+    def _url_lock(self, url):
+        key = str(url or "")
+        with self._url_locks_guard:
+            lock = self._url_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._url_locks[key] = lock
+            return lock
 
     def options(self, url, **extra):
         return extract.options(self, url, **extra)
@@ -172,12 +204,13 @@ class Engine:
         found = False
         try:
             try:
-                with self._extract_lock:
+                with self._url_lock(url):
                     info, rows = self._extract(url)
             except Exception as error:
                 log_exception("scan failed", error)
                 try:
-                    info, rows = self._extract_fallback(url)
+                    with self._url_lock(url):
+                        info, rows = self._extract_fallback(url)
                 except Exception as second:
                     log("fallback scan failed: %r" % (second,))
                     with self._lock:
@@ -196,18 +229,19 @@ class Engine:
                 # a reader that sees scan_running False must also see the result.
                 if current:
                     self._scan_running = False
+                    changes = {"scan_running": False,
+                               "busy": bool(self._active or self._queue)}
                     if found and rows:
-                        self.state.update(rows=rows, title=title,
-                                          status="العنوان: " + title[:40])
-                    self.state.update(
-                        scan_running=False,
-                        busy=bool(self._scan_running or self._active or self._queue))
+                        changes.update(rows=rows, title=title,
+                                       status="العنوان: " + title[:40])
+                    self.state.update(**changes)
                 busy = bool(self._scan_running or self._active or self._queue)
             log("milestone scan-done %.3f took=%.3f current=%s"
                 % (time.monotonic(), time.monotonic() - started, current))
             if current:
                 if found and rows:
                     self._reconcile_rows()
+                    extract.fill_sizes_async(self, url, rows, epoch)
                 elif found:
                     self.state.say("مفيش جودات اتلاقت", bad=True)
             self.state.save()
@@ -224,7 +258,10 @@ class Engine:
                 return False
             self._clear_failed(self.state.url, row["id"])
             job = self._enqueue(row, self.state.url, self.state.title)
-            self.state.set_row(row["id"], state="queued", percent=0, job_id=job["id"])
+            # An existing job may already be running: show what it is really doing.
+            running = job["state"] == "running"
+            self.state.set_row(row["id"], state="active" if running else "queued",
+                               percent=int(job.get("percent") or 0), job_id=job["id"])
             self.state.update(busy=True, progress=self._aggregate_locked(),
                               status="في قائمة التحميل...")
             self.state.save()
@@ -233,11 +270,17 @@ class Engine:
         return True
 
     def _clear_failed(self, url, format_id):
-        """A failed retry is a new attempt; discard only that attempt's partials."""
+        """Reuse existing failed job partials for resume instead of wiping downloaded bytes."""
         for previous in self.job_store.list():
             if (previous["url"] == url and
                     previous["format_id"] == str(format_id) and previous["state"] == "failed"):
-                shutil.rmtree(Path(previous["folder"]), ignore_errors=True)
+                folder = Path(str(previous.get("folder") or "-"))
+                has_part = folder.is_dir() and any(folder.rglob("*.part"))
+                if has_part:
+                    self.job_store.update(previous["id"], state="paused", error="")
+                else:
+                    queue.safe_remove_folder(previous.get("folder"))
+                    self.job_store.remove(previous["id"])
 
     def _streams_for(self, row, url=""):
         """The streams this row needs, captured now, keyed by format id.
@@ -272,7 +315,14 @@ class Engine:
         existing = self._live_job(url, row.get("id"))
         if existing is not None:
             # A second tap on the same quality is the same download, not a
-            # second copy of it on disk.
+            # second copy of it on disk. A paused one is picked up again, or the
+            # tap would report a start that never happens.
+            if existing["state"] == "paused":
+                self._controls[existing["id"]] = {"pause": False, "cancel": False}
+                existing = self.job_store.update(existing["id"], state="queued", error="",
+                                                 paused_for_network=False)
+                if existing["id"] not in self._queue:
+                    self._queue.append(existing["id"])
             return existing
         folder = config.files_dir() / "jobs" / "pending"
         job = self.job_store.create(url, row, folder, title,
@@ -335,11 +385,25 @@ class Engine:
         return {"accepted": True, "job_id": job["id"]}
 
     def _existing_download(self, url, format_id):
+        records = None
         for job in self.job_store.list():
             if (job.get("url") == url and job.get("format_id") == str(format_id)
                     and job.get("state") == "done"):
-                return {"job_id": job["id"], "uri": job.get("published_uri", "")}
+                uri = job.get("published_uri", "")
+                # A file the user has since deleted must not block a new download.
+                if records is None:
+                    records = {item.get("uri"): item for item in downloads.list_downloads()}
+                record = records.get(uri)
+                if record is None or self._file_gone(record):
+                    continue
+                return {"job_id": job["id"], "uri": uri}
         return None
+
+    @staticmethod
+    def _file_gone(record):
+        if config.IS_ANDROID:
+            return android.content_uri_exists(record.get("uri", "")) is False
+        return not Path(record.get("path", "")).is_file()
 
     def _fail_share(self, session_id, url, error):
         with self._share_lock:
@@ -350,12 +414,13 @@ class Engine:
 
     def _share_extract(self, session_id, url):
         try:
-            with self._extract_lock:
+            with self._url_lock(url):
                 info, rows = self._extract(url)
         except Exception as error:
             log("share scan failed: %r" % (error,))
             try:
-                info, rows = self._extract_fallback(url)
+                with self._url_lock(url):
+                    info, rows = self._extract_fallback(url)
             except Exception as second:
                 log("fallback share scan failed: %r" % (second,))
                 self._fail_share(session_id, url, error)
@@ -366,7 +431,7 @@ class Engine:
                 return
             session.update(
                 title=formats.clean_title(info.get("title"))[:120],
-                thumbnail=str(info.get("thumbnail") or ""),
+                thumbnail=safe_thumbnail(info.get("thumbnail")),
                 duration=int(info.get("duration") or 0),
                 video=[r for r in rows if r["kind"] != "audio"],
                 audio=[r for r in rows if r["kind"] == "audio"],
@@ -385,7 +450,7 @@ class Engine:
         """Rebuild one notification per queued, running or paused job."""
         if not config.IS_ANDROID:
             return
-        if finished and str(finished.get("state") or "") == "paused":
+        if finished and str(finished.get("state") or "") in ("paused", "queued", "running"):
             # A paused job is still pending: it belongs in the list, where its
             # notification carries the resume button, not in the finished slot
             # whose notification has no actions at all.
@@ -658,7 +723,8 @@ class Engine:
         plain = stream if (stream or {}).get("via", "native") == "native" else None
         if plain and native.available():
             from . import native as native_transfer
-            target = folder / ("%s (%s)%s" % (plain.get("id") or "media", format_id, plain.get("ext") or "mp4"))
+            ext = str(plain.get("ext") or "mp4").lstrip(".")
+            target = folder / ("%s (%s).%s" % (plain.get("id") or "media", format_id, ext))
             state_path = None
             if job_id:
                 state_path = config.files_dir() / "jobs" / ("%s.parts" % job_id)
@@ -678,7 +744,8 @@ class Engine:
         if direct is None and (stream or {}).get("via") == "fallback":
             direct = stream
         if direct:
-            target = folder / ("%s (%s)%s" % (direct.get("id") or "media", format_id, direct["ext"]))
+            ext = str(direct.get("ext") or "mp4").lstrip(".")
+            target = folder / ("%s (%s).%s" % (direct.get("id") or "media", format_id, ext))
             from . import fallback
             fallback.download(
                 direct["url"], target, direct.get("headers"),

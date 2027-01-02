@@ -1,6 +1,8 @@
 """The optional cookies.txt the user pastes for sites that want a login."""
 import os
 import time
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit
 
 from . import config, files
@@ -31,7 +33,10 @@ def header_for(url):
     a session cookie is not something to hand to a CDN.
     """
     try:
-        host = (urlsplit(str(url or "")).hostname or "").lower()
+        parsed = urlsplit(str(url or ""))
+        host = (parsed.hostname or "").lower()
+        scheme = (parsed.scheme or "").lower()
+        req_path = parsed.path or "/"
     except ValueError:
         return ""
     if not host:
@@ -43,14 +48,24 @@ def header_for(url):
     now = time.time()
     pairs = []
     for line in text.splitlines():
-        if not line.strip() or line.startswith("# ") or line.startswith("#Netscape"):
+        stripped = line.strip("\r\n ")
+        if not stripped or (stripped.startswith("#") and not stripped.startswith("#HttpOnly_")):
             continue
         fields = line.strip("\r\n").split("\t")
         if len(fields) < 7:
             continue
-        domain, _, _, _secure, expires, name, value = fields[:7]
+        domain, subdomains, cookie_path, secure, expires, name, value = fields[:7]
         domain = domain.replace("#HttpOnly_", "").lstrip(".").lower()
-        if not domain or not (host == domain or host.endswith("." + domain)):
+        # Field 2 says whether sub-domains get it; FALSE is a host-only cookie.
+        wide = subdomains.strip().upper() == "TRUE"
+        if not domain or not (host == domain or (wide and host.endswith("." + domain))):
+            continue
+        if secure.strip().upper() == "TRUE" and scheme != "https":
+            continue
+        cookie_path = cookie_path.strip() or "/"
+        # "/foo" covers "/foo" and "/foo/x", never "/foobar" (RFC 6265 5.1.4).
+        if not (req_path == cookie_path
+                or req_path.startswith(cookie_path.rstrip("/") + "/")):
             continue
         if expires.strip().isdigit() and int(expires) and int(expires) < now:
             continue
@@ -101,3 +116,26 @@ def clear(state):
     refresh(state)
     state.say("الكوكيز اتمسحت")
     return True
+
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies every header to the next hop; a login must not travel so."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if old.scheme.lower() == "https" and new.scheme.lower() != "https":
+            raise urllib.error.HTTPError(
+                req.full_url, code, "redirect from https to http refused", headers, fp)
+        made = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if made is not None and (old.hostname or "") != (new.hostname or ""):
+            made.remove_header("Cookie")
+            made.remove_header("Authorization")
+            # The new host gets only what the jar itself says is its own.
+            cookie = header_for(newurl)
+            if cookie:
+                made.add_header("Cookie", cookie)
+        return made
+
+
+# Every urlopen in the app (pages, sizes, the fallback transfer) goes through it.
+urllib.request.install_opener(urllib.request.build_opener(SafeRedirect()))

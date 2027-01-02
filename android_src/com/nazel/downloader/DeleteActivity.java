@@ -28,6 +28,8 @@ public final class DeleteActivity extends Activity {
     public static final String EXTRA_URI = "uri";
     public static final String EXTRA_ID = "id";
     private static final int REQUEST = 41;
+    private static final java.util.regex.Pattern RECORD_ID =
+            java.util.regex.Pattern.compile("[0-9a-f]{32}");
 
     private String recordId = "";
 
@@ -37,11 +39,16 @@ public final class DeleteActivity extends Activity {
         Intent intent = getIntent();
         String uri = intent == null ? null : intent.getStringExtra(EXTRA_URI);
         String id = intent == null ? null : intent.getStringExtra(EXTRA_ID);
-        if (uri == null || uri.isEmpty() || id == null || id.isEmpty()) {
+        if (uri == null || uri.isEmpty() || id == null || !RECORD_ID.matcher(id).matches()) {
             finish();
             return;
         }
         recordId = id;
+        // Recreated (rotation): the system dialog is already up, and its answer
+        // comes to this instance, which only needed the id.
+        if (state != null) {
+            return;
+        }
         ArrayList<Uri> uris = new ArrayList<Uri>();
         uris.add(Uri.parse(uri));
         try {
@@ -64,6 +71,9 @@ public final class DeleteActivity extends Activity {
 
     /** The outcome goes where the app already looks: a file in its private folder. */
     private void writeResult(String outcome) {
+        if (!RECORD_ID.matcher(recordId).matches()) {
+            return;
+        }
         File target = new File(getFilesDir(), "delete-result-" + recordId + ".txt");
         // Written beside the target and renamed into place: the app reads every
         // *.txt it finds, and a file that appears before its bytes do reads as

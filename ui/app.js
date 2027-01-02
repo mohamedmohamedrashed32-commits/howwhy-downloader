@@ -4,12 +4,14 @@
   var seen = -1;
   var serverUrl = '';
   var previousDone = 0;
+  var previousJobsDone = 0;
   var jobsByFormat = Object.create(null);
   var allJobs = [];
   var inputTimer = 0;
   var currentScreen = 'download';
   var playerRecord = null;
   var armedDelete = null;
+  var pausing = Object.create(null);
   var $ = function (id) { return document.getElementById(id); };
 
   function reportError(message) {
@@ -60,6 +62,16 @@
     });
     return svg;
   }
+  /* A pause lands between chunks: until then the button says so and waits. */
+  function pauseJob(id, button) {
+    pausing[id] = true;
+    setText(button, 'بيوقف...');
+    button.disabled = true;
+    post('/api/jobs/pause', {id: id}).then(function (data) {
+      if (data.error || data.accepted === false) { delete pausing[id]; }
+      refreshAll();
+    });
+  }
   function jobKey(url, id) { return String(url || '') + '\u0000' + String(id || ''); }
   function jobFor(url, id) { return jobsByFormat[jobKey(url, id)] || null; }
 
@@ -80,13 +92,13 @@
       var id = item.getAttribute('data-id');
       var jobId = item.getAttribute('data-job-id');
       if (state === 'active' || state === 'queued') {
-        if (jobId) { post('/api/jobs/pause', {id: jobId}).then(refreshAll); }
+        if (jobId) { pauseJob(jobId, go); }
       } else if (state === 'paused') {
         if (jobId) { post('/api/jobs/resume', {id: jobId}).then(refreshAll); }
       } else if (state !== 'done') {
         post('/api/download', {id: id}).then(function (result) {
           if (result.accepted) {
-            window.clearTimeout(inputTimer);
+            stopTyping();
             $('url').value = '';
             $('title-strip').classList.add('hidden');
             $('formats-area').classList.add('hidden');
@@ -139,13 +151,17 @@
     setText(go, look[1]);
     go.className = 'nz-pill ' + look[0] + ' go';
     go.disabled = row.state === 'done';
+    if (pausing[item.getAttribute('data-job-id')] && (row.state === 'active' || row.state === 'queued')) {
+      setText(go, 'بيوقف...');
+      go.disabled = true;
+    }
     var cancel = item.querySelector('.cancel-go');
     if (cancel) {
       cancel.classList.toggle('hidden', !job || ['done', 'failed', 'cancelled', 'paused'].indexOf(row.state) >= 0);
     }
   }
 
-  function renderList(box, rows, counter, url) {
+  function renderList(box, rows, counter) {
     var existing = Object.create(null);
     Array.prototype.slice.call(box.children).forEach(function (child) {
       var id = child.getAttribute('data-id');
@@ -174,7 +190,7 @@
     var incomingUrl = next.url || '';
     if (incomingUrl !== serverUrl) {
       serverUrl = incomingUrl;
-      $('url').value = incomingUrl;
+      if (!inputTimer) { $('url').value = incomingUrl; }
       if (incomingUrl) {
         showScreen('download', false);
         history.replaceState({screen:'download'}, '', '#download');
@@ -182,22 +198,26 @@
     }
     if (next.pending_screen) { showScreen(next.pending_screen, false); }
     setStatus(next.status, next.status_bad);
-    var progress = Math.max(0, Math.min(100, Number(next.progress) || 0));
-    $('bar').style.width = progress + '%';
-    setText($('progress-number'), Math.round(progress) + '%');
+    var barEl = $('bar');
+    var pctEl = $('progress-number');
+    if (barEl && pctEl) {
+      var progress = Math.max(0, Math.min(100, Number(next.progress) || 0));
+      barEl.style.width = progress + '%';
+      setText(pctEl, Math.round(progress) + '%');
+    }
     $('title-strip').classList.toggle('hidden', !next.title);
     setText($('media-title'), next.title || '');
     setText($('media-meta'), next.title ? hostOf(next.url) : '');
     setText($('cookie-status'), next.cookie_status || '');
     $('scan').disabled = !!next.scan_running;
     $('scan').classList.toggle('working', !!next.scan_running);
-    if (next.url !== $('url').value && document.activeElement !== $('url')) { $('url').value = next.url || ''; }
+    if (!inputTimer && next.url !== $('url').value && document.activeElement !== $('url')) { $('url').value = next.url || ''; }
     var video = next.video || [], audio = next.audio || [];
     $('formats-area').classList.toggle('hidden', !video.length && !audio.length);
     $('video-card').classList.toggle('hidden', !video.length);
     $('audio-card').classList.toggle('hidden', !audio.length);
-    renderList($('video'), video, $('count-video'), next.url);
-    renderList($('audio'), audio, $('count-audio'), next.url);
+    renderList($('video'), video, $('count-video'));
+    renderList($('audio'), audio, $('count-audio'));
     var doneNow = video.concat(audio).filter(function (row) { return row.state === 'done'; }).length;
     if (doneNow > previousDone) { refreshDownloads(); }
     previousDone = doneNow;
@@ -213,6 +233,8 @@
     var text = element('div', 'nz-row-text', item);
     element('div', 'nz-row-title', text);
     element('div', 'nz-row-meta', text);
+    var barWrap = element('div', 'nz-job-bar hidden', text);
+    element('i', '', barWrap);
     var go = element('button', 'nz-pill solid go', item);
     go.type = 'button';
     go.addEventListener('click', function () {
@@ -221,7 +243,7 @@
       if (!id) { return; }
       if (state === 'paused') { post('/api/jobs/resume', {id: id}).then(refreshAll); }
       else if (state === 'failed') { post('/api/jobs/retry', {id: id}).then(refreshAll); }
-      else if (state === 'running' || state === 'queued') { post('/api/jobs/pause', {id: id}).then(refreshAll); }
+      else if (state === 'running' || state === 'queued') { pauseJob(id, go); }
     });
     var cancel = element('button', 'nz-x-btn', item);
     cancel.type = 'button';
@@ -253,13 +275,28 @@
     if (live || job.state === 'queued') { bits.push(percent + '%'); }
     // One number while it runs: the speed. The downloaded size sits next to it
     // looking like a second speed, so it only shows when the job is not moving.
-    if (job.speed && job.state === 'running') {
+    if (job.state === 'running' && job.speed > 0) {
       bits.push(formatSize(job.speed) + '/ث');
-    } else if (job.bytes) {
-      bits.push(formatSize(job.bytes));
+    }
+    if (job.bytes > 0) {
+      var sizePart = formatSize(job.bytes);
+      if (job.expected_size > 0 && job.expected_size >= job.bytes) {
+        sizePart += ' / ' + formatSize(job.expected_size);
+      }
+      bits.push(sizePart);
     }
     if (job.state === 'failed' && job.error) { bits.push(String(job.error)); }
     setText(item.querySelector('.nz-row-meta'), bits.join(' · '));
+    var jobBar = item.querySelector('.nz-job-bar');
+    if (jobBar) {
+      var showBar = (job.state === 'running' || job.state === 'paused' || job.state === 'queued');
+      jobBar.classList.toggle('hidden', !showBar);
+      var fill = jobBar.querySelector('i');
+      if (fill) {
+        fill.style.width = (showBar ? percent : 0) + '%';
+        fill.className = job.state === 'paused' ? 'paused' : '';
+      }
+    }
     var go = item.querySelector('.go');
     var retryable = job.state === 'failed';
     setText(go, job.state === 'paused' ? 'استكمال' :
@@ -270,6 +307,10 @@
       job.state === 'running' || job.state === 'queued');
     // A failed row offers a retry; a cancelled one offers only the clear button.
     go.classList.toggle('hidden', go.disabled);
+    if (pausing[job.id] && (job.state === 'running' || job.state === 'queued')) {
+      setText(go, 'بيوقف...');
+      go.disabled = true;
+    }
     var cancel = item.querySelector('.nz-x-btn');
     if (cancel) {
       // A row that is over keeps the button, which clears it instead of cancelling.
@@ -306,7 +347,10 @@
       empty.textContent = 'مفيش تحميل شغال.';
     }
     setText($('count-jobs'), rows.length);
+    $('jobs-clear').classList.toggle('hidden', !rows.some(isOver));
   }
+
+  function isOver(job) { return job.state === 'failed' || job.state === 'cancelled'; }
 
   function refreshJobs(url) {
     return fetch('/api/jobs', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
@@ -319,6 +363,12 @@
         if (!known || (known.updated_at || 0) <= (job.updated_at || 0)) { unique[job.id] = job; }
       });
       allJobs = Object.keys(unique).map(function (id) { return unique[id]; });
+      allJobs.forEach(function (job) {
+        if (job.state !== 'running' && job.state !== 'queued') { delete pausing[job.id]; }
+      });
+      var jobsDoneNow = allJobs.filter(function (job) { return job.state === 'done'; }).length;
+      if (jobsDoneNow > previousJobsDone) { refreshDownloads(); }
+      previousJobsDone = jobsDoneNow;
       renderJobs();
     }).catch(function () {});
   }
@@ -365,7 +415,12 @@
     var confirmBtn = element('button', 'nz-pill danger', confirmRow);
     confirmBtn.type = 'button';
     confirmBtn.textContent = 'تأكيد';
+    var backBtn = element('button', 'nz-pill ghost', confirmRow);
+    backBtn.type = 'button';
+    backBtn.textContent = 'إلغاء';
 
+    // paintFile keeps this current, so the buttons never act on an old record.
+    row.record = record;
     var hasUri = !!record.uri || !!record.path;
     open.disabled = !!record.missing || !hasUri;
     share.disabled = !!record.missing || !hasUri;
@@ -375,42 +430,40 @@
       keepLabel.lastChild.textContent = ' الملف مش موجود؛ هيتشال السجل بس';
     }
 
-    open.addEventListener('click', function () { openPlayer(record); });
+    var timer = 0;
+    function disarm() {
+      window.clearTimeout(timer);
+      if (armedDelete === disarm) { armedDelete = null; }
+      confirmRow.classList.add('hidden');
+      remove.classList.remove('hidden');
+      keepBox.checked = !row.record.missing;
+    }
+
+    open.addEventListener('click', function () { openPlayer(row.record); });
     share.addEventListener('click', function () {
       post('/api/downloads/share', {id: record.id}).then(function (result) {
         setText($('downloads-feedback'), result.shared ? 'قائمة المشاركة مفتوحة.'
           : (result.error || 'مقدرتش أشارك الملف.'));
       });
     });
-
-    function disarm() {
-      armedDelete = null;
-      confirmRow.classList.add('hidden');
-      remove.classList.remove('hidden');
-    }
-    if (armedDelete && armedDelete.id === record.id) {
-      confirmRow.classList.remove('hidden');
-      remove.classList.add('hidden');
-      keepBox.checked = armedDelete.keep;
-    }
-    keepBox.addEventListener('change', function () {
-      if (armedDelete) { armedDelete.keep = keepBox.checked; }
-    });
     remove.addEventListener('click', function () {
-      armedDelete = {id: record.id, keep: keepBox.checked};
+      if (armedDelete) { armedDelete(); }
+      armedDelete = disarm;
       confirmRow.classList.remove('hidden');
       remove.classList.add('hidden');
-      window.setTimeout(function () {
-        if (armedDelete && armedDelete.id === record.id) { disarm(); }
-      }, 15000);
+      timer = window.setTimeout(disarm, 15000);
     });
+    backBtn.addEventListener('click', disarm);
     confirmBtn.addEventListener('click', function () {
+      // Read now: the box can be toggled while the request is in flight.
+      var deleteFile = keepBox.checked;
+      window.clearTimeout(timer);
       confirmBtn.disabled = true;
-      post('/api/downloads/delete', {id: record.id, keep_file: !keepBox.checked}).then(function (result) {
+      post('/api/downloads/delete', {id: record.id, keep_file: !deleteFile}).then(function (result) {
         confirmBtn.disabled = false;
         disarm();
         var message = result.deleted
-          ? (keepBox.checked ? 'تم حذف الملف وسجله.' : 'تم حذف السجل، والملف سايب على الجهاز.')
+          ? (deleteFile ? 'تم حذف الملف وسجله.' : 'تم حذف السجل، والملف موجود على الجهاز.')
           : (result.error || 'الحذف ماكملش.');
         refreshDownloads().then(function () { setText($('downloads-feedback'), message); });
       });
@@ -419,10 +472,29 @@
   }
 
   function paintFile(row, record) {
+    row.record = record;
     row.className = 'nz-file-row' + (record.missing ? ' missing' : '');
     setText(row.querySelector('.nz-file-info strong'), record.file_name || record.title || 'ملف');
     setText(row.querySelector('.nz-file-info small'),
       formatSize(record.size) + (record.missing ? ' · الملف غير موجود' : ''));
+    var hasUri = !!record.uri || !!record.path;
+    var buttons = row.querySelectorAll('.nz-file-actions button');
+    if (buttons.length >= 2) {
+      buttons[0].disabled = !!record.missing || !hasUri;
+      buttons[1].disabled = !!record.missing || !hasUri;
+    }
+    var keepLabel = row.querySelector('.nz-confirm-bar label');
+    var keepBox = keepLabel ? keepLabel.querySelector('input[type="checkbox"]') : null;
+    if (keepBox && keepLabel && keepLabel.lastChild) {
+      if (record.missing) {
+        keepBox.checked = false;
+        keepBox.disabled = true;
+        keepLabel.lastChild.textContent = ' الملف مش موجود؛ هيتشال السجل بس';
+      } else {
+        keepBox.disabled = false;
+        keepLabel.lastChild.textContent = ' امسح الملف من الجهاز كمان';
+      }
+    }
   }
 
   function refreshDownloads() {
@@ -462,7 +534,7 @@
     post('/api/downloads/play', {id: record.id}).then(function (result) {
       if (result.played || result.opened_external) { return; }
       showInPagePlayer(record, result.error || '');
-    }).catch(function () { showInPagePlayer(record, ''); });
+    });
   }
 
   function showInPagePlayer(record, note) {
@@ -514,6 +586,7 @@
 
   function showScreen(name, push) {
     if (['download','downloads','settings','player'].indexOf(name) < 0) { name = 'download'; }
+    if (currentScreen === 'player' && name !== 'player') { $('player').pause(); }
     currentScreen = name;
     ['download','downloads','settings','player'].forEach(function (screen) {
       $('screen-' + screen).classList.toggle('active', screen === name);
@@ -535,18 +608,49 @@
   });
   history.replaceState({screen:'download'}, '', '#download');
 
-  $('scan').addEventListener('click', scan);
+  function stopTyping() { window.clearTimeout(inputTimer); inputTimer = 0; }
+
+  $('scan').addEventListener('click', function () { stopTyping(); scan(); });
   $('url').addEventListener('focus', function () { this.select(); });
   $('url').addEventListener('click', function () { this.select(); });
   $('url').addEventListener('input', function () {
     var value = this.value;
-    window.clearTimeout(inputTimer);
+    stopTyping();
     if (!value.trim()) { updateUrl(''); return; }
-    inputTimer = window.setTimeout(function () { updateUrl(value); }, 400);
+    inputTimer = window.setTimeout(function () { inputTimer = 0; updateUrl(value); }, 400);
   });
-  $('url').addEventListener('keydown', function (event) { if (event.key === 'Enter') { window.clearTimeout(inputTimer); scan(); } });
+  $('url').addEventListener('keydown', function (event) { if (event.key === 'Enter') { stopTyping(); scan(); } });
   $('url-clear').addEventListener('click', function () {
-    window.clearTimeout(inputTimer); $('url').value = ''; updateUrl(''); $('url').focus();
+    stopTyping(); $('url').value = ''; updateUrl(''); $('url').focus();
+  });
+
+  /* The WebView usually refuses the page's clipboard API, so the app is asked. */
+  function readClipboard() {
+    function fromApp() { return post('/api/clipboard').then(function (data) { return data.text || ''; }); }
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      return navigator.clipboard.readText().then(function (text) { return text || fromApp(); }, fromApp);
+    }
+    return fromApp();
+  }
+  $('url-paste').addEventListener('click', function () {
+    readClipboard().then(function (text) {
+      if (!text.trim()) { setStatus('الحافظة فاضية أو مش متاحة. الصق الرابط بإيدك.', true); return; }
+      stopTyping();
+      $('url').value = text.trim();
+      // Posting the link starts the scan; a second scan() would race it.
+      updateUrl(text.trim());
+    });
+  });
+  $('jobs-clear').addEventListener('click', function () {
+    var button = this;
+    button.disabled = true;
+    Promise.all(allJobs.filter(isOver).map(function (job) {
+      return post('/api/jobs/clear', {id: job.id});
+    })).then(function () { button.disabled = false; refreshAll(); });
+  });
+  document.addEventListener('visibilitychange', function () {
+    // A delete confirmed in Android's own dialog changes the list behind us.
+    if (!document.hidden) { refreshDownloads(); }
   });
   /* ---------- search ---------- */
   function searchResults(items) {
@@ -591,13 +695,15 @@
     post('/api/search', {query: query}).then(function (data) {
       if (data.error) { setText($('feedback'), data.error); return; }
       searchResults(data.results);
-    }).catch(function () { setText($('feedback'), 'البحث ماردّش. جرّب تاني.'); });
+    });
   }
 
-  $('search-go').addEventListener('click', runSearch);
-  $('search').addEventListener('keydown', function (event) {
-    if (event.key === 'Enter') { event.preventDefault(); runSearch(); }
-  });
+  if ($('search-go') && $('search')) {
+    $('search-go').addEventListener('click', runSearch);
+    $('search').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); runSearch(); }
+    });
+  }
 
   $('cookie-save').addEventListener('click', function () {
     post('/api/cookies', {text:$('cookie-text').value}).then(function (result) {
@@ -617,7 +723,7 @@
 
   function refreshSettings() {
     fetch('/api/settings', {cache:'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
-      $('max-workers').value = String(data.max_workers || 2);
+      $('max-workers').value = String(data.max_workers || 3);
       $('download-folder').value = data.download_folder || 'Nazel';
       $('default-quality').value = data.default_quality || 'best';
       $('wifi-only').checked = !!data.wifi_only;
@@ -640,7 +746,7 @@
         ? 'الملف جاهز: اختار التطبيق اللي هتبعته بيه.'
         : (shown ? (data.error || 'مقدرتش أشارك الملف.') + ' السجل تحت، انسخه أو صوّره.'
                  : (data.error || 'مقدرتش أجهز الملف.')));
-    }).catch(function () { setText($('log-feedback'), 'مقدرتش أجهز الملف.'); });
+    });
   });
 
   $('log-copy').addEventListener('click', function () {
@@ -676,23 +782,30 @@
       setText($('log-feedback'), data.cleared
         ? 'اتمسح السجل والملفات المؤقتة.'
         : 'مقدرتش أمسح الملفات.');
-      $('log-report').hidden = true;
-      $('log-copy').hidden = true;
+      if (data.cleared) {
+        $('log-report').hidden = true;
+        $('log-copy').hidden = true;
+      }
     });
   });
 
+  var pullFailures = 0;
   function pull() {
     fetch('/api/wait?since=' + seen + '&timeout=20', {cache:'no-store'}).then(function (r) {
       if (!r.ok) { throw new Error('state ' + r.status); }
       return r.json();
     }).then(function (next) {
+      pullFailures = 0;
       $('offline').classList.add('hidden');
       if (next.version !== seen) {
         return refreshJobs(next.url).then(function () { render(next); }).then(function () { window.setTimeout(pull, 60); });
       }
       window.setTimeout(pull, 60);
     }).catch(function () {
-      $('offline').classList.remove('hidden'); seen = -1; window.setTimeout(pull, 1000);
+      // One missed poll is a hiccup; two in a row is worth saying.
+      pullFailures += 1;
+      if (pullFailures >= 2) { $('offline').classList.remove('hidden'); }
+      seen = -1; window.setTimeout(pull, 1000);
     });
   }
 
