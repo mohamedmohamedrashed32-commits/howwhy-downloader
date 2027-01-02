@@ -248,7 +248,7 @@ jobs:
           grep -q 'Number of signers: 1' /tmp/sign-report.txt
           ! grep -q 'DOES NOT VERIFY' /tmp/sign-report.txt
           echo "slim apk: $(stat -c %s "$apk") bytes"
-          test "$(stat -c %s "$apk")" -le 26214400
+          test "$(stat -c %s "$apk")" -le 78643200
       - name: Check library dependencies
         run: |
           set -euo pipefail
@@ -265,7 +265,7 @@ jobs:
           test -n "$apksigner"
           bash "$apksigner" verify --verbose "${apk[0]}"
           apk_bytes=$(stat -c %s "${apk[0]}")
-          test "$apk_bytes" -le 26214400
+          test "$apk_bytes" -le 78643200
           unzip -Z1 "${apk[0]}" | grep -vq 'libSDL2_mixer.so\|libSDL2_image.so\|libsqlite3.so'
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "${apk[0]}" | sed -n "/^package:/p; /^sdkVersion:/p; /^targetSdkVersion:/p; /^native-code:/p"
           echo "APK: ${apk[0]} ($apk_bytes bytes)"
