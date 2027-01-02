@@ -41,6 +41,7 @@ public class ShareActivity extends Activity {
     private String sharedUrl = "";
     private boolean loading = false;
     private boolean loaded = false;
+    private boolean hadError = false;
     private int tries = 0;
 
     @Override protected void onCreate(Bundle state) {
@@ -54,32 +55,64 @@ public class ShareActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         setFinishOnTouchOutside(true);
         setContentView(buildLayout());
-        sharedUrl = extract(getIntent());
-        if (sharedUrl.isEmpty()) {
-            finish();
-            return;
-        }
-        startService();
-        connect();
+        handleIntent(getIntent());
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
         String next = extract(intent);
-        if (next.isEmpty()) {
+        if (!next.isEmpty()) {
+            showLink(next);
             return;
         }
-        sharedUrl = next;
+        android.net.Uri streamUri = extractStream(intent);
+        if (streamUri != null) {
+            saveSharedStream(streamUri, intent == null ? null : intent.getType());
+            return;
+        }
+        if (sharedUrl.isEmpty()) {
+            finish();
+        }
+    }
+
+    /** Start the sheet over for a new link, dropping any retry still queued. */
+    private void showLink(String link) {
+        handler.removeCallbacksAndMessages(null);
+        sharedUrl = link;
         loading = false;
         loaded = false;
+        hadError = false;
         tries = 0;
+        if (statusText != null) {
+            statusText.setText("بيجيب الجودات...");
+        }
         if (webView != null) {
             webView.setVisibility(View.GONE);
         }
         if (skeleton != null) {
             skeleton.setVisibility(View.VISIBLE);
         }
+        startService();
         connect();
+    }
+
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.destroy();
+            } catch (Exception ignored) {
+                // tearing down
+            }
+            webView = null;
+        }
+        super.onDestroy();
     }
 
     private int sheetHeight() {
@@ -144,8 +177,22 @@ public class ShareActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView source, String url) {
-                loaded = true;
                 loading = false;
+                if (hadError) {
+                    // Android calls onPageFinished right after onReceivedError;
+                    // retry instead of revealing an error page.
+                    if (tries++ <= MAX_TRIES) {
+                        handler.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                connect();
+                            }
+                        }, 150);
+                    } else {
+                        giveUp();
+                    }
+                    return;
+                }
+                loaded = true;
                 if (skeleton != null) {
                     skeleton.setVisibility(View.GONE);
                 }
@@ -158,6 +205,7 @@ public class ShareActivity extends Activity {
                                                   String failingUrl) {
                 // The page did not open: let the retry loop try again rather
                 // than leaving the sheet on a raw connection error.
+                hadError = true;
                 loading = false;
             }
 
@@ -167,6 +215,7 @@ public class ShareActivity extends Activity {
                 // From API 23 the main frame's error arrives here instead of
                 // the four-argument callback above.
                 if (request == null || request.isForMainFrame()) {
+                    hadError = true;
                     loading = false;
                 }
             }
@@ -185,6 +234,7 @@ public class ShareActivity extends Activity {
         // retried instead of ending the sheet on a raw error.
         if (port > 0 && !token.isEmpty() && !loaded && !loading) {
             loading = true;
+            hadError = false;
             String url = "http://127.0.0.1:" + port + "/share?t=" + token
                     + "&u=" + android.net.Uri.encode(sharedUrl);
             webView.loadUrl(url);
@@ -258,6 +308,145 @@ public class ShareActivity extends Activity {
         }
         Matcher match = URL_IN_TEXT.matcher(shared.toString());
         return match.find() ? match.group(0) : "";
+    }
+
+    private android.net.Uri extractStream(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+            return null;
+        }
+        android.net.Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (stream == null) {
+            stream = intent.getData();
+        }
+        return stream;
+    }
+
+    private void saveSharedStream(final android.net.Uri uri, final String rawMime) {
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        if ("http".equals(scheme) || "https".equals(scheme)) {
+            showLink(uri.toString());
+            return;
+        }
+        if (statusText != null) {
+            statusText.setText("جاري حفظ الملف في التنزيلات...");
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String message = "تم حفظ الملف في التنزيلات.";
+                try {
+                    String mime = (rawMime == null || rawMime.isEmpty())
+                            ? getContentResolver().getType(uri) : rawMime;
+                    if (mime == null || mime.isEmpty()) {
+                        mime = "video/mp4";
+                    }
+                    String sub = mime.startsWith("audio/") ? "Audio" : "Video";
+                    String name = queryDisplayName(uri);
+                    if (name == null || name.isEmpty()) {
+                        String ext = android.webkit.MimeTypeMap.getSingleton()
+                                .getExtensionFromMimeType(mime);
+                        name = "nazel-shared-" + System.currentTimeMillis()
+                                + (ext != null && !ext.isEmpty() ? "." + ext : "");
+                    }
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+                    values.put(android.provider.MediaStore.Downloads.MIME_TYPE, mime);
+                    values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                            "Download/" + downloadFolder() + "/" + sub + "/");
+                    values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+                    android.content.ContentResolver resolver = getContentResolver();
+                    android.net.Uri target = resolver.insert(
+                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (target == null) {
+                        throw new java.io.IOException("MediaStore insert returned null");
+                    }
+                    long written = 0L;
+                    try {
+                        try (java.io.InputStream in = resolver.openInputStream(uri);
+                             java.io.OutputStream out = resolver.openOutputStream(target)) {
+                            if (in == null || out == null) {
+                                throw new java.io.IOException("Could not open shared stream");
+                            }
+                            byte[] buffer = new byte[64 * 1024];
+                            int read;
+                            while ((read = in.read(buffer)) > 0) {
+                                out.write(buffer, 0, read);
+                                written += read;
+                            }
+                            out.flush();
+                        }
+                        if (written <= 0L) {
+                            throw new java.io.IOException("Shared file is empty");
+                        }
+                        android.content.ContentValues done = new android.content.ContentValues();
+                        done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+                        resolver.update(target, done, null, null);
+                    } catch (Exception copyError) {
+                        resolver.delete(target, null, null);
+                        throw copyError;
+                    }
+                } catch (Exception error) {
+                    NazelLog.line("share sheet: stream save failed: " + NazelLog.describe(error));
+                    message = "مقدرتش أحفظ الملف المشترك.";
+                }
+                final String finalMessage = message;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (statusText != null) {
+                            statusText.setText(finalMessage);
+                        }
+                        handler.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                finish();
+                            }
+                        }, 1800);
+                    }
+                });
+            }
+        }, "nazel-share-save").start();
+    }
+
+    /** The folder chosen in settings, checked the way settings.py checks it. */
+    private String downloadFolder() {
+        try {
+            String value = new org.json.JSONObject(readPrivate("settings.json"))
+                    .optString("download_folder", "Nazel");
+            StringBuilder clean = new StringBuilder();
+            for (String part : value.replace('\\', '/').split("/")) {
+                part = part.trim();
+                if (part.isEmpty()) {
+                    continue;
+                }
+                if (part.equals(".") || part.equals("..") || part.matches(".*[<>:\"|?*\\x00-\\x1f].*")) {
+                    return "Nazel";
+                }
+                if (clean.length() > 0) {
+                    clean.append('/');
+                }
+                clean.append(part);
+            }
+            return clean.length() == 0 ? "Nazel" : clean.toString();
+        } catch (Exception error) {
+            return "Nazel";
+        }
+    }
+
+    private String queryDisplayName(android.net.Uri uri) {
+        android.database.Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri,
+                    new String[] { android.provider.OpenableColumns.DISPLAY_NAME },
+                    null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getString(0);
+            }
+        } catch (Exception ignored) {
+            // fall back to generated name
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return "";
     }
 
     private void startService() {

@@ -7,7 +7,7 @@ source.include_exts = py,html,css,js,json,txt,ttf,xml,pem,png
 source.exclude_dirs = tests,docs,tools,keystore,.github
 version = 2.4.0
 presplash.filename = %(source.dir)s/assets/presplash.png
-icon.filename = %(source.dir)s/assets/presplash.png
+icon.filename = %(source.dir)s/assets/icon.png
 # buildozer only accepts portrait/landscape/all; the manifest value is
 # what actually allows both, with portrait as the default.
 orientation = portrait

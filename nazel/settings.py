@@ -78,6 +78,8 @@ def update(max_workers=None, download_folder=None, default_quality=None, wifi_on
                 raise ValueError("جودة غير معروفة")
             current["default_quality"] = quality
         if wifi_only is not None:
-            current["wifi_only"] = bool(wifi_only)
+            if not isinstance(wifi_only, bool):
+                raise ValueError("قيمة الواي فاي لازم تكون true أو false")
+            current["wifi_only"] = wifi_only
         files.write_private(FILE, json.dumps(current, ensure_ascii=False))
         return current

@@ -18,6 +18,7 @@ HEADERS = {
     "Accept": "application/json",
 }
 TIMEOUT = 15
+MAX_PAGE_BYTES = 3 * 1024 * 1024
 
 
 def json_url(url):
@@ -33,7 +34,7 @@ def json_url(url):
 def _get(url):
     request = Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urlopen(request, timeout=TIMEOUT) as response:
-        return response.read().decode("utf-8", "replace")
+        return response.read(MAX_PAGE_BYTES).decode("utf-8", "replace")
 
 
 def _post(payload):

@@ -12,6 +12,7 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 TIMEOUT = 20
+MAX_PAGE_BYTES = 3 * 1024 * 1024
 
 DATA_BLOCK = re.compile(
     r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', re.S)
@@ -21,7 +22,7 @@ def _get(url):
     from urllib.request import Request, urlopen
     request = Request(url, headers=cookies.with_cookies(HEADERS, url))
     with urlopen(request, timeout=TIMEOUT) as response:
-        return response.read().decode("utf-8", "replace")
+        return response.read(MAX_PAGE_BYTES).decode("utf-8", "replace")
 
 
 def _walk(node, keys):
@@ -41,17 +42,25 @@ def _walk(node, keys):
     return None
 
 
-def formats_from_html(html):
-    """The play addresses the page's universal data block offers."""
+def _item_struct(html):
+    """The video's own record from the page's universal data block, or {}."""
     match = DATA_BLOCK.search(html)
     if match is None:
-        return []
+        return {}
     try:
         data = json.loads(match.group(1))
     except ValueError:
-        return []
+        return {}
     item = _walk(data, ("itemInfo",)) or {}
-    info = (item.get("itemInfo") or {}).get("itemStruct") or {}
+    return (item.get("itemInfo") or {}).get("itemStruct") or {}
+
+
+def formats_from_html(html):
+    """The play addresses the page's universal data block offers."""
+    return _formats(_item_struct(html))
+
+
+def _formats(info):
     video = info.get("video") or {}
     candidates = []
     if video.get("playAddr"):
@@ -93,18 +102,10 @@ def extract(url, opener=None):
         html = opener(url)
     except Exception:
         return None
-    formats = formats_from_html(html)
+    info = _item_struct(html)
+    formats = _formats(info)
     if not formats:
         return None
-    title, duration = "", 0
-    match = DATA_BLOCK.search(html)
-    if match:
-        try:
-            data = json.loads(match.group(1))
-        except ValueError:
-            data = {}
-        item = _walk(data, ("itemInfo",)) or {}
-        info = (item.get("itemInfo") or {}).get("itemStruct") or {}
-        title = " ".join(str(info.get("desc") or "").split())[:120]
-        duration = int(((info.get("video") or {}).get("duration")) or 0)
+    title = " ".join(str(info.get("desc") or "").split())[:120]
+    duration = int(((info.get("video") or {}).get("duration")) or 0)
     return {"id": "", "title": title, "duration": duration, "formats": formats}

@@ -31,7 +31,7 @@ _LOCK = threading.Lock()
 URL_QUERY = re.compile(r"(https?://[^\s?]+)\?\S+", re.IGNORECASE)
 # A video id names the thing that failed and carries nothing secret, so it
 # is the one query value kept: everything else in a query can be a signature.
-VIDEO_ID = re.compile(r"[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)")
+VIDEO_ID = re.compile(r"[?&]v=([A-Za-z0-9_-]{6,20})(?![A-Za-z0-9_-])")
 
 
 def _redact_url(match):

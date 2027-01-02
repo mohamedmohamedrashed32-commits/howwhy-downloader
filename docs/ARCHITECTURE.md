@@ -6,8 +6,10 @@ behind one interface; every byte transfer keeps its own resume state on disk.
 
 ## Layers
 
-1. **UI** - WebView, static HTML/CSS/JS, no engine and no network. It talks only
-   to the local server on 127.0.0.1, guarded by a per-launch cookie token. The
+1. **UI** - WebView, static HTML/CSS/JS, no engine. Its API is the local server
+   on 127.0.0.1, guarded by a per-launch cookie token; the one external request
+   it makes is the share sheet's thumbnail (public HTTPS names only, no
+   referrer). The
    activity's first frame is the real UI (`assets/boot.html`, generated from
    `ui/index.html` + `ui/app.css` by `tools/make_boot.py`), so the window is
    interactive before any Python engine is imported.

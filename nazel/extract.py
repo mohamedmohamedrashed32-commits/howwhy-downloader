@@ -158,11 +158,13 @@ def fallback(engine, url):
     from . import fallback
     info = fallback.search(url)
     for fmt in info.get("formats") or []:
-        engine._direct[str(fmt["format_id"])] = {
+        stream = {
             "url": fmt["url"], "ext": fmt["ext"], "id": info.get("id") or "",
             "headers": fmt.get("http_headers") or fallback.HEADERS,
             "via": "fallback",
         }
+        engine._direct[str(fmt["format_id"])] = stream
+        engine._by_url.setdefault(url, {})[str(fmt["format_id"])] = dict(stream)
     duration = int(info.get("duration") or 0)
     return info, formats.build_rows(info.get("formats") or [], muxer.available(), duration,
                                     settings.get()["default_quality"])
@@ -176,11 +178,20 @@ def refresh(engine, url, format_id, job_id=None):
     """
     try:
         with engine._extract_lock:
-            engine._extract(url)
+            engine._by_url.pop(str(url or ""), None)
+            try:
+                engine._extract(url)
+            except Exception as error:
+                # A link only the second path can read is refreshed by it too.
+                log("re-extraction with yt-dlp failed: %r" % (error,))
+                engine._extract_fallback(url)
     except Exception as error:
         log_exception("re-extraction failed", error)
         return False
-    stream = (engine._plain.get(str(format_id)) or engine._direct.get(str(format_id)))
+    from_page = engine._by_url.get(str(url or "")) or {}
+    stream = (from_page.get(str(format_id))
+              or engine._plain.get(str(format_id))
+              or engine._direct.get(str(format_id)))
     if not stream:
         log("re-extraction did not offer format %s any more" % format_id)
         return False

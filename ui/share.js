@@ -91,34 +91,33 @@
     if (session.thumbnail) { $('thumb').src = session.thumbnail; $('thumb').classList.remove('hidden'); }
 
     if (session.status === 'failed') {
-      body.appendChild(notice(session.error || 'مقدرتش أفحص الرابط ده.', false));
-      var again = document.createElement('div');
-      again.className = 'notice';
-      again.style.marginTop = '8px';
-      again.textContent = 'تقدر تقفل الشيت وتجرّب الرابط تاني من التطبيق.';
-      body.appendChild(again);
+      body.appendChild(notice(session.error || 'مقدرتش أفحص الرابط ده.', false, start, 'حاول تاني'));
       return;
     }
     if (session.status !== 'ready') { return; }
+    var videos = session.video || [], audios = session.audio || [];
+    var hasRecommended = videos.some(function (row) { return !!row.recommended; });
     var longVideo = (session.duration || 0) > 1800;
-    if (longVideo) {
+    if (longVideo && videos.length) {
       var big = notice('الفيديو أطول من ٣٠ دقيقة. الحجم المتوقع للجودة الأعلى: ' +
-        size((session.video[0] || {}).size), false);
+        size(videos[0].size), false);
       body.appendChild(big);
     }
-    if (session.video && session.video.length) {
+    if (videos.length) {
       var vh = document.createElement('h3');
       vh.textContent = 'فيديو';
       body.appendChild(vh);
-      session.video.forEach(function (row, index) { body.appendChild(card(row, !!row.recommended || index === 0, longVideo)); });
+      videos.forEach(function (row, index) {
+        body.appendChild(card(row, !!row.recommended || (!hasRecommended && index === 0), longVideo));
+      });
     }
-    if (session.audio && session.audio.length) {
+    if (audios.length) {
       var ah = document.createElement('h3');
       ah.textContent = 'صوت';
       body.appendChild(ah);
-      session.audio.forEach(function (row) { body.appendChild(card(row, false, false)); });
+      audios.forEach(function (row) { body.appendChild(card(row, false, false)); });
     }
-    if (!session.video.length && !session.audio.length) {
+    if (!videos.length && !audios.length) {
       body.appendChild(notice('مفيش جودات متاحة للرابط ده.', false));
     }
   }
@@ -155,22 +154,28 @@
           }, 'حاول تاني'));
       });
   }
+  function failed(text) {
+    $('body').textContent = '';
+    $('body').appendChild(notice(text, false, start, 'حاول تاني'));
+  }
+  function start() {
+    window.clearTimeout(timer);
+    sessionId = '';
+    done = false;
+    pollFailures = 0;
+    $('body').textContent = '';
+    $('body').appendChild(notice('بيجيب الجودات...', true));
+    post('/api/share/start', {url: shared}).then(function (session) {
+      sessionId = session.id || '';
+      if (!sessionId) { failed(session.error || 'مقدرتش أبدأ الفحص.'); return; }
+      poll();
+    }).catch(function () { failed('مقدرتش أوصل للتطبيق. جرّب تاني.'); });
+  }
   $('close').addEventListener('click', close);
   if (!shared) {
     $('body').textContent = '';
     $('body').appendChild(notice('مفيش رابط في المشاركة دي.', false));
   } else {
-    post('/api/share/start', {url: shared}).then(function (session) {
-      sessionId = session.id || '';
-      if (!sessionId) {
-        $('body').textContent = '';
-        $('body').appendChild(notice(session.error || 'مقدرتش أبدأ الفحص.', false));
-        return;
-      }
-      poll();
-    }).catch(function () {
-      $('body').textContent = '';
-      $('body').appendChild(notice('مقدرتش أوصل للتطبيق. جرّب تاني.', false));
-    });
+    start();
   }
 })();

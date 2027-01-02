@@ -18,6 +18,7 @@ PORT_FILE = "port.txt"
 SERVICE_WAIT_SECONDS = 6.0
 SECOND_WAIT_SECONDS = 10.0
 WARMUP_DELAY_SECONDS = 10.0
+PORT_FRESH_SECONDS = 5.0
 
 COMMAND_PREFIX = "notification-command"
 DELETE_PREFIX = "delete-result"
@@ -186,6 +187,11 @@ def wait_for_service(timeout=SERVICE_WAIT_SECONDS):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
+            # A file nobody touched lately belongs to a process that is gone, and
+            # its port may be someone else's by now.
+            if time.time() - (config.files_dir() / PORT_FILE).stat().st_mtime > PORT_FRESH_SECONDS:
+                time.sleep(0.05)
+                continue
             port = int(files.read_private(PORT_FILE).strip())
             with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                 return port

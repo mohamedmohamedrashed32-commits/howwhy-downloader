@@ -14,6 +14,24 @@ from .transfer import (CancelRequested, PauseRequested, check_control,
                        ensure_media, pretty_name, short as _short)
 
 
+def safe_remove_folder(raw_folder):
+    """Remove a job folder only when it is strictly inside files_dir()/jobs."""
+    raw = str(raw_folder or "").strip()
+    if not raw:
+        return False
+    try:
+        base = (config.files_dir() / "jobs").resolve()
+        folder = Path(raw).resolve()
+    except OSError:
+        return False
+    if folder == base or base not in folder.parents:
+        return False
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+        return True
+    return False
+
+
 class Queue:
     """Dispatch and progress aggregation, built from the pieces it uses.
 
@@ -68,11 +86,18 @@ class Queue:
                               busy=bool(self.scanning() or self.active or self.pending))
             return
         while self.pending and len(self.active) < settings.get()["max_workers"]:
-            job_id = self.pending.pop(0)
+            # A job resumed while its previous worker is still winding down waits
+            # for that worker to leave; two on one folder would corrupt it.
+            job_id = next((item for item in self.pending if item not in self.active), None)
+            if job_id is None:
+                break
+            self.pending.remove(job_id)
             job = self.store.get(job_id)
             if not job or job["state"] not in ("queued", "paused"):
                 continue
             self.active.add(job_id)
+            # In place before "running" shows, so a pause always has a target.
+            self.controls.setdefault(job_id, {"pause": False, "cancel": False})
             self.store.update(job_id, state="running", error="")
             self.set_row(self.store.get(job_id), state="active")
             self.start_job(job_id)
@@ -101,7 +126,7 @@ class Queue:
             self.store.update(job_id, state="done", percent=100,
                               published_uri=record.get("uri", ""), error="")
             self.set_row(job, state="done", percent=100)
-            shutil.rmtree(root, ignore_errors=True)
+            safe_remove_folder(job.get("folder"))
             self.state.say("تم التحميل: " + publish.location_of(target))
         except PauseRequested:
             self.store.update(job_id, state="paused", error="متوقف مؤقتًا",
@@ -111,7 +136,7 @@ class Queue:
         except CancelRequested:
             self.store.update(job_id, state="cancelled", percent=0, error="")
             self.set_row(job, state="cancelled", percent=0)
-            shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+            safe_remove_folder(job.get("folder"))
             self.state.say("تم إلغاء التحميل")
         except Exception as error:
             log_exception("download failed", error)
@@ -130,7 +155,9 @@ class Queue:
             android.release_wake_lock(lock)
             with self.lock:
                 self.active.discard(job_id)
-                self.controls.pop(job_id, None)
+                # A resume or retry may already have installed new controls.
+                if self.controls.get(job_id) is control:
+                    self.controls.pop(job_id, None)
                 self.dispatch_locked()
                 self.state.update(progress=self.aggregate(),
                                   busy=bool(self.scanning() or self.active or self.pending))
@@ -154,6 +181,17 @@ class Queue:
             free = shutil.disk_usage(str(config.files_dir())).free
         except OSError:
             return
+        # Bytes a resumed job already holds are not needed a second time.
+        have = 0
+        try:
+            for item in Path(job.get("folder") or "-").rglob("*"):
+                if item.is_file():
+                    info = item.stat()
+                    # Allocated blocks: a preallocated file is mostly holes.
+                    have += min(info.st_size, getattr(info, "st_blocks", 0) * 512)
+        except OSError:
+            have = 0
+        needed = max(0, needed - have)
         if free < needed * 1.2:
             raise OSError("المساحة مش كفاية: محتاج %.0f م.بايت والفاضي %.0f م.بايت"
                           % (needed / 1048576.0, free / 1048576.0))
@@ -223,12 +261,12 @@ class Queue:
                 self.pending.remove(job_id)
                 self.store.update(job_id, state="cancelled", percent=0)
                 self.set_row(job, state="cancelled", percent=0)
-                shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+                safe_remove_folder(job.get("folder"))
                 return True
             if job["state"] == "paused":
                 self.store.update(job_id, state="cancelled", percent=0, error="")
                 self.set_row(job, state="cancelled", percent=0)
-                shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+                safe_remove_folder(job.get("folder"))
                 return True
             control = self.controls.get(job_id)
             if control is None:
@@ -253,8 +291,12 @@ class Queue:
             if not job or job["state"] not in ("failed", "cancelled"):
                 return False
             self.controls[job_id] = {"pause": False, "cancel": False}
-            self.store.update(job_id, state="queued", percent=0, speed=0, error="")
-            self.set_row(job, state="queued", percent=0)
+            # A kept folder means kept bytes, so the bar starts where they are.
+            percent = (int(job.get("percent") or 0)
+                       if job["state"] == "failed" and Path(str(job.get("folder") or "-")).is_dir()
+                       else 0)
+            self.store.update(job_id, state="queued", percent=percent, speed=0, error="")
+            self.set_row(job, state="queued", percent=percent)
             if job_id not in self.pending:
                 self.pending.append(job_id)
             self.state.update(busy=True, status="بيتم إعادة التحميل...")
@@ -274,7 +316,7 @@ class Queue:
                 return False
             self.store.remove(job_id)
             self.pending[:] = [item for item in self.pending if item != job_id]
-            shutil.rmtree(Path(job.get("folder") or ""), ignore_errors=True)
+            safe_remove_folder(job.get("folder"))
             return True
 
     def cancel_all(self):
@@ -287,7 +329,7 @@ class Queue:
                 if job:
                     self.store.update(job_id, state="cancelled", percent=0)
                     self.set_row(job, state="cancelled", percent=0)
-                    shutil.rmtree(Path(job["folder"]), ignore_errors=True)
+                    safe_remove_folder(job.get("folder"))
             self.pending.clear()
             for job_id in list(self.active):
                 control = self.controls.get(job_id)

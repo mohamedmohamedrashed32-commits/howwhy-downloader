@@ -50,6 +50,7 @@ public final class PlayerActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
 
         root = new FrameLayout(this);
+        root.setBackgroundColor(android.graphics.Color.BLACK);
         video = new VideoView(this);
         message = new TextView(this);
         message.setVisibility(View.GONE);
@@ -103,7 +104,9 @@ public final class PlayerActivity extends Activity {
         });
         video.setOnErrorListener(new MediaPlayer.OnErrorListener() {
             public boolean onError(MediaPlayer player, int what, int extra) {
-                fallBackToAnotherPlayer();
+                if (!isFinishing()) {
+                    fallBackToAnotherPlayer();
+                }
                 return true;
             }
         });

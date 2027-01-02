@@ -82,7 +82,7 @@ def estimate_size(fmt, duration):
 
 
 def _row(fmt, kind, label, size, audio_id=None):
-    ext = fmt["ext"].lower()
+    ext = (fmt.get("ext") or "mp4").lower()
     return {"id": str(fmt["format_id"]), "label": label, "kind": kind,
             "meta": "%s  ·  %s" % (ext.upper(), human_size(size)),
             "size": size, "audio_id": audio_id, "ext": ext,

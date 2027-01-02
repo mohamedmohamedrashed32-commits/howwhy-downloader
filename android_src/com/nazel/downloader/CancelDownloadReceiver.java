@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 public final class CancelDownloadReceiver extends BroadcastReceiver {
     public static final String JOB_ACTION = "com.nazel.downloader.JOB_ACTION";
     private static final Pattern JOB_ID = Pattern.compile("[0-9a-f]{32}");
+    private static final java.util.concurrent.atomic.AtomicInteger SEQ =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     @Override public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
@@ -32,14 +34,17 @@ public final class CancelDownloadReceiver extends BroadcastReceiver {
         // One file per press: two quick taps must not overwrite each other while
         // the service is draining the folder.
         File commands = new File(context.getFilesDir(),
-                "notification-command-" + System.currentTimeMillis() + ".txt");
+                "notification-command-" + System.currentTimeMillis() + "-"
+                        + System.nanoTime() + "-" + SEQ.incrementAndGet() + ".txt");
         // Written beside the target and renamed into place: the service drains
         // every *.txt it finds, and an empty file that has not been written yet
         // would be read as a press with no command and thrown away.
         File temp = new File(commands.getAbsolutePath() + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(temp, false)) {
-            out.write(command.getBytes(StandardCharsets.UTF_8));
-            out.getFD().sync();
+        try {
+            try (FileOutputStream out = new FileOutputStream(temp, false)) {
+                out.write(command.getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
             if (!temp.renameTo(commands)) {
                 temp.delete();
             }

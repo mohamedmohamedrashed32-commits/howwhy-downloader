@@ -43,7 +43,7 @@ public final class NazelLog {
     private static final Pattern URL_QUERY =
             Pattern.compile("(https?://[^\\s?]+)\\?\\S+", Pattern.CASE_INSENSITIVE);
     private static final Pattern VIDEO_ID =
-            Pattern.compile("[?&]v=([A-Za-z0-9_-]{6,20})(?:&|$)");
+            Pattern.compile("[?&]v=([A-Za-z0-9_-]{6,20})(?![A-Za-z0-9_-])");
 
     private NazelLog() { }
 

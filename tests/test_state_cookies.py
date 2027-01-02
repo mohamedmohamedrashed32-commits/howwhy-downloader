@@ -14,7 +14,7 @@ class StateTest(TempHomeTest):
         self.assertEqual([r["id"] for r in snap["video"]], ["137", "18"])
         self.assertEqual([r["id"] for r in snap["audio"]], ["140"])
         self.assertEqual(set(snap["video"][0]),
-                         {"id", "label", "meta", "state", "percent", "recommended"})
+                         {"id", "label", "meta", "state", "percent", "recommended", "job_id"})
         self.assertTrue(snap["video"][0]["recommended"])
         self.assertFalse(snap["video"][1]["recommended"])
 
@@ -132,7 +132,7 @@ class CookieHeaderTest(TempHomeTest):
             def __exit__(self, *exc):
                 return False
 
-            def read(self):
+            def read(self, limit=None):
                 return b"<html></html>"
 
         with mock.patch.object(urllib.request, "urlopen", return_value=Reply()) as opened:

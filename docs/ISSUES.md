@@ -209,3 +209,15 @@ as `PLAYWRIGHT_BROWSERS_PATH`.
   Still needs a phone: native Back,
   presplash appearance, notification cancellation timing, real HLS rejection,
   and MediaStore open/share/delete fallback. APK build not run in this pass.
+
+
+## 2.4.0 audit fixes (2027-01-02)
+
+- Implemented in source (the earlier notes that call the share picker and
+  video/audio sharing missing are history): link and file sharing.
+- Needs a phone: pending/read-back publishing, redirect handling in the native
+  downloader, the manifest `<queries>` and "open" on Android 11+, checkpoint
+  sync cost during fast downloads.
+- Not done: emulator smoke tests for service lifecycle, interrupted-download
+  recovery, MediaStore publish and open/share. Branch protection (blocking
+  merges on CI) is a repository setting.

@@ -156,10 +156,38 @@ def download(url, target, headers=None, progress=None, timeout=TIMEOUT):
             return download(url, target, headers, progress, timeout)
         raise
     with response:
-        resumed = start and getattr(response, "status", 200) == 206
+        resumed = bool(start and getattr(response, "status", 200) == 206)
+        range_total = 0
+        if resumed:
+            content_range = response.headers.get("Content-Range") or ""
+            match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range.strip(), re.I)
+            if match:
+                range_start = int(match.group(1))
+                if range_start != start:
+                    raise OSError("السيرفر رجّع نطاق غلط عند الاستكمال")
+                if match.group(3) != "*":
+                    range_total = int(match.group(3))
+            else:
+                # Part of the file with no range to place it: writing it from
+                # zero would publish a file with its beginning missing.
+                part.unlink(missing_ok=True)
+                raise OSError("السيرفر رجّع نطاق غلط عند الاستكمال")
         if not resumed:
             start = 0
-        total = int(response.headers.get("Content-Length") or 0) + start
+        content_length = response.headers.get("Content-Length")
+        if range_total:
+            total = range_total
+        elif content_length:
+            total = int(content_length) + start
+        else:
+            total = 0
+        chunked = "chunked" in (response.headers.get("Transfer-Encoding") or "").lower()
+        if not total and not chunked:
+            # Without a length or chunk framing, a cut connection looks exactly
+            # like the end of the file; ask for the size separately.
+            total = probe_size(url, headers or HEADERS, timeout)
+            if not total:
+                raise OSError("السيرفر ماقالش حجم الملف، فمقدرتش أتأكد إنه كامل")
         done = start
         with part.open("ab" if resumed else "wb") as stream:
             while True:

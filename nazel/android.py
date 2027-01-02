@@ -9,6 +9,7 @@ the app's own loader; app_instance() resolves app classes through it from any
 thread. Anything that also has to run on the main thread for Android's sake
 (startActivity, the share sheet) goes through run_on_main().
 """
+import hashlib
 import mimetypes
 import os
 import queue as _queue
@@ -74,6 +75,7 @@ def init():
     try:
         app_class("com.nazel.downloader.NativeDownloader")
         log("app class probe: resolved on the main thread")
+        app_class("com.nazel.downloader.MediaPublisher")
     except Exception as error:
         log("app class probe: NOT resolvable on the main thread: %r (loader %s)"
             % (error, _loader_note()))
@@ -624,17 +626,20 @@ def _sync_job_notifications_locked(host, jobs, finished=None):
         manager.createNotificationChannel(
             Channel(CHANNEL_ID, "نازل", Manager.IMPORTANCE_LOW))
         current = set()
+        built_by_id = {}
         for job in jobs:
             if not job.get("id"):
                 continue
             notification_id = _job_notification_id(job["id"])
             current.add(notification_id)
-            manager.notify(notification_id, _job_notification(job).build())
+            built = _job_notification(job).build()
+            built_by_id[notification_id] = built
+            manager.notify(notification_id, built)
         if jobs:
             first = jobs[0]
             foreground = _job_notification_id(first["id"])
             if _service is not None and _foreground_id[0] != foreground:
-                _service.startForeground(foreground, _job_notification(first).build())
+                _service.startForeground(foreground, built_by_id.get(foreground) or _job_notification(first).build())
         else:
             foreground = NOTIFICATION_ID
             if _service is not None and _foreground_id[0] != foreground:
@@ -872,6 +877,19 @@ def get_shared_text():
 
 
 
+def clipboard_text():
+    """The clipboard's text, read only when the user taps paste."""
+    host = _service or _context
+    if host is None:
+        return ""
+    Context = _autoclass("android.content.Context")
+    clip = host.getSystemService(Context.CLIPBOARD_SERVICE).getPrimaryClip()
+    if clip is None or clip.getItemCount() == 0:
+        return ""
+    value = clip.getItemAt(0).coerceToText(host)
+    return "" if value is None else str(value.toString() if hasattr(value, "toString") else value)
+
+
 def get_launch_screen():
     """The screen the share sheet asked the app to open, if any."""
     if _activity_class is None or _activity_class.mActivity is None:
@@ -934,27 +952,41 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
     values.put("mime_type", MIME.get(source.suffix.lower())
                or mimetypes.guess_type(source.name)[0] or "application/octet-stream")
     values.put("relative_path", relative_path)
-    # Deliberately no is_pending column: it is an INTEGER that PyJNIus cannot box
-    # through ContentValues.put without an overload mismatch, and the row is
-    # usable as soon as the copy below finishes. The copy is verified by size.
+    # Deliberately no is_pending column in Python: on device PyJNIus cannot match
+    # ContentValues.put(String, Integer) cleanly. We flush + fsync before closing
+    # and verify the exact byte count written.
     uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
     if uri is None:
         raise OSError("Android could not create a file in Downloads")
     try:
+        # Hidden from other apps until the bytes are written and read back.
+        publisher = _media_publisher()
+        pending = publisher is not None and _set_pending(publisher, resolver, uri, True)
         descriptor = resolver.openFileDescriptor(uri, "w")
         if descriptor is None:
             raise OSError("Android could not open the Downloads file")
         written = 0
+        digest = hashlib.sha256()
+        expected = source.stat().st_size
         with os.fdopen(descriptor.detachFd(), "wb") as target, source.open("rb") as stream:
             while True:
                 block = stream.read(1024 * 1024)
                 if not block:
                     break
                 target.write(block)
+                digest.update(block)
                 written += len(block)
-        if written != source.stat().st_size:
+            target.flush()
+            try:
+                os.fsync(target.fileno())
+            except OSError:
+                pass
+        if written != expected:
             raise OSError("Android did not write the whole file to Downloads")
-        display_name = source.name
+        _verify_published(resolver, uri, expected, digest.digest())
+        if pending and not _set_pending(publisher, resolver, uri, False):
+            raise OSError("Android could not make the Downloads file visible")
+        resolved_name = display_name
         try:
             cursor = resolver.query(uri, None, None, None, None)
             if cursor is not None:
@@ -962,18 +994,53 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
                     if cursor.moveToFirst():
                         index = int(cursor.getColumnIndex("_display_name"))
                         if index >= 0:
-                            display_name = str(cursor.getString(index))
+                            resolved_name = str(cursor.getString(index))
                 finally:
                     cursor.close()
         except Exception as error:
             # A display-name lookup is advisory; a completed MediaStore write wins.
             log("could not resolve MediaStore display name: %r" % (error,))
-        return {"uri": str(uri), "display_name": display_name,
+        return {"uri": str(uri), "display_name": resolved_name,
                 "mime": MIME.get(source.suffix.lower()) or
                         mimetypes.guess_type(source.name)[0] or "application/octet-stream"}
     except Exception:
         resolver.delete(uri, None, None)
         raise
+
+
+def _media_publisher():
+    """The Java helper for IS_PENDING, which needs an Integer PyJNIus cannot pass."""
+    try:
+        return app_instance("com.nazel.downloader.MediaPublisher")
+    except Exception as error:
+        log("pending flag unavailable: %r" % (error,))
+        return None
+
+
+def _set_pending(publisher, resolver, uri, pending):
+    try:
+        return int(publisher.setPending(resolver, uri, bool(pending))) > 0
+    except Exception as error:
+        log("could not set the pending flag to %s: %r" % (pending, error))
+        return False
+
+
+def _verify_published(resolver, uri, expected, digest):
+    """Read the saved entry back: "written" is not proof of what was stored."""
+    descriptor = resolver.openFileDescriptor(uri, "r")
+    if descriptor is None:
+        raise OSError("Android could not reopen the Downloads file")
+    size, check = 0, hashlib.sha256()
+    with os.fdopen(descriptor.detachFd(), "rb") as stream:
+        while True:
+            block = stream.read(1024 * 1024)
+            if not block:
+                break
+            size += len(block)
+            check.update(block)
+    if size != expected or check.digest() != digest:
+        log("published file differs: %d of %d bytes" % (size, expected))
+        raise OSError("الملف اللي اتحفظ في التنزيلات مش مطابق للأصل")
 
 
 class NoPlayer(Exception):

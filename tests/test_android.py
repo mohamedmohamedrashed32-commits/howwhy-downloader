@@ -266,13 +266,38 @@ class AndroidTest(TempHomeTest):
         intent.setClassName.assert_called_once_with(
             package, package + ".CancelDownloadReceiver")
 
+    def descriptors(self, resolver, write_end, stored):
+        """A writer for the copy, then a reader over what "MediaStore" kept."""
+        kept = self.home / "kept.bin"
+        kept.write_bytes(stored)
+
+        def open_descriptor(uri, mode):
+            handle = mock.MagicMock()
+            handle.detachFd.return_value = (
+                write_end if mode == "w" else os.open(kept, os.O_RDONLY))
+            return handle
+
+        resolver.openFileDescriptor.side_effect = open_descriptor
+
+    def test_an_entry_that_reads_back_short_is_removed(self):
+        fake = self.java(in_service=True)
+        resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        self.descriptors(resolver, write_end, b"")
+        source = self.home / "clip.mp4"
+        source.write_bytes(b"data")
+        with self.assertRaises(OSError):
+            android.save_to_downloads(source)
+        resolver.delete.assert_called_once()
+
     def test_service_can_save_without_an_activity(self):
         # regression: the service used mActivity, which is null in its process
         fake = self.java(in_service=True)
         resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, read_end)
-        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        self.descriptors(resolver, write_end, b"data")
         resolver.update.return_value = 1
         source = self.home / "clip.mp4"
         source.write_bytes(b"data")
@@ -422,7 +447,7 @@ class AndroidTest(TempHomeTest):
         resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, read_end)
-        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        self.descriptors(resolver, write_end, b"audio")
         resolver.update.return_value = 1
         source = self.home / "sound.m4a"
         source.write_bytes(b"audio")
@@ -440,7 +465,7 @@ class AndroidTest(TempHomeTest):
         resolver = fake.get("org.kivy.android.PythonService").mService.getContentResolver()
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, read_end)
-        resolver.openFileDescriptor.return_value.detachFd.return_value = write_end
+        self.descriptors(resolver, write_end, b"movie" * 1000)
         source = self.home / "clip.mp4"
         source.write_bytes(b"movie" * 1000)
         android.save_to_downloads(source, "video", "Nazel")
