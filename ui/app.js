@@ -94,6 +94,7 @@
               showScreen('downloads', true);
               setText($('downloads-feedback'), 'بدأ التنزيل واتضاف لقائمة الجارية.');
               refreshDownloads();
+              startLive();
             });
           } else {
             setStatus(result.error || 'مقدرتش أبدأ التنزيل.', true);
@@ -306,6 +307,45 @@
       empty.textContent = 'مفيش تحميل شغال.';
     }
     setText($('count-jobs'), rows.length);
+  }
+
+  /* ---------- a live download has to stay on screen ---------- */
+  // The long poll below is what brings state to this page, and while a transfer runs
+  // it can sit there: the emulator run on 20270102 showed the app's own /api/state at
+  // version 317, progress 74, one job running, while this page still read 0% and an
+  // empty running list. A short poll of its own, while something is downloading,
+  // keeps the progress and the pause button where the user can reach them.
+  var liveTimer = null;
+  var liveQuiet = 0;
+
+  function liveJobs() {
+    return allJobs.some(function (job) {
+      return job.state === 'running' || job.state === 'queued' || job.state === 'paused';
+    });
+  }
+
+  function stopLive() {
+    if (liveTimer) { window.clearInterval(liveTimer); liveTimer = null; }
+    liveQuiet = 0;
+  }
+
+  function liveTick() {
+    return fetch('/api/state', {cache: 'no-store'}).then(function (r) {
+      if (!r.ok) { throw new Error('state ' + r.status); }
+      return r.json();
+    }).then(function (next) {
+      return refreshJobs(next.url).then(function () { render(next); }).then(function () {
+        if (liveJobs() || next.busy) { liveQuiet = 0; return; }
+        liveQuiet += 1;
+        if (liveQuiet >= 6) { stopLive(); }        // six quiet ticks: the download is over
+      });
+    }).catch(function () {});
+  }
+
+  function startLive() {
+    if (liveTimer) { return; }
+    liveQuiet = 0;
+    liveTimer = window.setInterval(liveTick, 1200);
   }
 
   function refreshJobs(url) {
@@ -524,7 +564,7 @@
       if (active) { button.setAttribute('aria-current','page'); } else { button.removeAttribute('aria-current'); }
     });
     if (push) { history.pushState({screen:name}, '', '#' + name); }
-    if (name === 'downloads') { refreshDownloads(); }
+    if (name === 'downloads') { refreshDownloads(); startLive(); }
     if (name === 'settings') { refreshSettings(); }
   }
   Array.prototype.forEach.call(document.querySelectorAll('.nz-nav-btn'), function (button) {
