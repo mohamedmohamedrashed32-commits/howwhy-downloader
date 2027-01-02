@@ -288,6 +288,47 @@ def start_service():
 
 
 # ----- service process
+def _java_string(text):
+    """A java.lang.String, for a parameter Java declares as CharSequence.
+
+    pyjnius matches an overload by the types it can see: a Python str reaches a
+    `String` parameter and was refused for `CharSequence` on the emulator, which is
+    why the notification's buttons never appeared there.
+    """
+    return _autoclass("java.lang.String")(str(text))
+
+
+def _add_action(builder, icon, title, pending):
+    """Put one button on a notification, by both routes Android offers.
+
+    The direct addAction(int, CharSequence, PendingIntent) threw "No methods called
+    addAction ... matching your arguments" on the emulator, once every half second
+    for the whole transfer, so the notification carried no pause and no cancel. The
+    Notification.Action form is tried first and the direct call second; whichever
+    works is logged, so the next run's log says what this device accepted.
+    """
+    icon = int(icon)
+    reasons = []
+    try:
+        Action = _autoclass("android.app.Notification$Action")
+        Icon = _autoclass("android.graphics.drawable.Icon")
+        host = _service or _context
+        builder.addAction(Action.Builder(
+            Icon.createWithResource(host, icon), _java_string(title), pending).build())
+        log("notification action %r: added as a Notification.Action" % (title,))
+        return True
+    except Exception as error:
+        reasons.append("Action.Builder: %r" % (error,))
+    try:
+        builder.addAction(icon, _java_string(title), pending)
+        log("notification action %r: added directly" % (title,))
+        return True
+    except Exception as error:
+        reasons.append("addAction: %r" % (error,))
+    log("notification action %r unavailable: %s" % (title, " | ".join(reasons)))
+    return False
+
+
 def _add_cancel_action(builder):
     """Attach the service-safe cancel broadcast to a notification."""
     try:
@@ -300,7 +341,7 @@ def _add_cancel_action(builder):
         pending = PendingIntent.getBroadcast(
             context, 71, intent,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
-        builder.addAction(_service.getApplicationInfo().icon, "إلغاء", pending)
+        _add_action(builder, _service.getApplicationInfo().icon, "إلغاء", pending)
     except Exception as error:
         log("notification cancel action unavailable: %r" % (error,))
 
@@ -474,14 +515,12 @@ def _job_notification(job):
     builder.setSmallIcon((_service or _context).getApplicationInfo().icon)
     builder.setOnlyAlertOnce(True)
     builder.setOngoing(True)
+    icon = (_service or _context).getApplicationInfo().icon
     if state == "paused":
-        builder.addAction((_service or _context).getApplicationInfo().icon, "استكمال",
-                          _job_action_pending(job["id"], "resume", 1))
+        _add_action(builder, icon, "استكمال", _job_action_pending(job["id"], "resume", 1))
     else:
-        builder.addAction((_service or _context).getApplicationInfo().icon, "إيقاف",
-                          _job_action_pending(job["id"], "pause", 2))
-    builder.addAction((_service or _context).getApplicationInfo().icon, "إلغاء",
-                      _job_action_pending(job["id"], "cancel", 3))
+        _add_action(builder, icon, "إيقاف", _job_action_pending(job["id"], "pause", 2))
+    _add_action(builder, icon, "إلغاء", _job_action_pending(job["id"], "cancel", 3))
     builder.setProgress(100, percent, False)
     _add_launch_intent(builder)
     return builder
