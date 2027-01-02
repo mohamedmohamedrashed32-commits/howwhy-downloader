@@ -1,5 +1,6 @@
 """The Java glue against a fake jnius, so a typo cannot reach the phone."""
 import compileall
+import json
 import os
 import shutil
 import subprocess
@@ -197,6 +198,25 @@ class AndroidTest(TempHomeTest):
         self.assertIsInstance(label, str, "the label is a Python string, never a cast")
         self.assertIs(given, Uri.parse.return_value,
                       "newRawUri must get the Uri object itself, not a Parcelable")
+
+    def test_open_refuses_when_no_player_would_take_the_file(self):
+        # The emulator answered opened:true with nothing on screen: startActivity
+        # does not raise when the intent is merely dropped, so "no exception" was
+        # being reported as "opened". Resolving first is the honest check.
+        fake = self.java(in_service=True)
+        context = fake.get("org.kivy.android.PythonService").mService
+        context.getPackageManager.return_value.resolveActivity.return_value = None
+        with self.assertRaises(android.NoPlayer):
+            android.open_content_uri("content://media/external/downloads/9", "video/mp4")
+        context.startActivity.assert_not_called()
+
+    def test_open_starts_the_viewer_when_one_resolves(self):
+        fake = self.java(in_service=True)
+        context = fake.get("org.kivy.android.PythonService").mService
+        context.getPackageManager.return_value.resolveActivity.return_value = mock.MagicMock()
+        self.assertTrue(android.open_content_uri(
+            "content://media/external/downloads/9", "video/mp4"))
+        context.startActivity.assert_called_once()
 
     def test_the_dark_webview_colour_is_a_signed_int(self):
         # setBackgroundColor(int) has one overload, (I)V. 0xFF09090B is

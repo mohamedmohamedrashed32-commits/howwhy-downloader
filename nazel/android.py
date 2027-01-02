@@ -954,7 +954,18 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
         raise
 
 
+class NoPlayer(Exception):
+    """Nothing on this device can show the file, said before starting anything."""
+
+
 def open_content_uri(uri, mime="*/*"):
+    """Start the viewer for a published file, and refuse when there is none.
+
+    startActivity returns happily when the intent was merely dropped (a
+    background start, a package that filters the type away), so "no exception"
+    was being reported to the page as "opened". Resolving first is the only way
+    to know that something is actually there to open it.
+    """
     if _context is None:
         raise OSError("Android context is not ready")
     Intent = _autoclass("android.content.Intent")
@@ -963,7 +974,26 @@ def open_content_uri(uri, mime="*/*"):
     intent.setDataAndType(Uri.parse(str(uri)), str(mime or "*/*"))
     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if not resolves_to_a_viewer(intent):
+        raise NoPlayer("مفيش مشغل على الموبايل يشغل النوع ده. جرّب مشاركته.")
     _context.startActivity(intent)
+    return True
+
+
+def resolves_to_a_viewer(intent):
+    """True when the system names an activity that would take this intent.
+
+    A None answer means nothing would open it. An exception means the question
+    could not be asked, which must not be turned into a refusal.
+    """
+    try:
+        PackageManager = _autoclass("android.content.pm.PackageManager")
+        resolved = _context.getPackageManager().resolveActivity(
+            intent, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolved is not None
+    except Exception as error:
+        log("could not resolve a viewer: %r" % (error,))
+        return True
 
 
 def open_download_stream(uri):

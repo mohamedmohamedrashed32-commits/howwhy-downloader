@@ -354,6 +354,21 @@ class ServerTest(TempHomeTest):
         opened.assert_called_once()
         shared.assert_called_once()
 
+    def test_open_says_so_when_nothing_can_play_the_file(self):
+        # The emulator answered opened:true while nothing appeared. A refused open
+        # must come back as a refusal with a sentence that says what is missing.
+        record = downloads.add("Clip", {"uri": "content://media/external/downloads/7",
+                                        "path": "", "display_name": "clip.mp4", "size": 10,
+                                        "mime": "video/mp4"}, "video")
+        with mock.patch.object(config, "IS_ANDROID", True), \
+             mock.patch.object(server.android, "content_uri_exists", return_value=True), \
+             mock.patch.object(server.android, "open_content_uri",
+                               side_effect=server.android.NoPlayer(
+                                   "مفيش مشغل على الموبايل يشغل النوع ده. جرّب مشاركته.")):
+            answer = self.post("/api/downloads/open", {"id": record["id"]})
+        self.assertFalse(answer["opened"])
+        self.assertIn("مشغل", answer["error"])
+
     def test_delete_removes_the_record_when_the_file_is_already_gone(self):
         record = downloads.add("Clip", {"uri": "content://media/external/downloads/8",
             "path": "", "display_name": "clip.mp4", "size": 2048,

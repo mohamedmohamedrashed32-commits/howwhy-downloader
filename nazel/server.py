@@ -413,6 +413,9 @@ class Handler(BaseHTTPRequestHandler):
                         android.run_on_main(lambda: android.open_content_uri(
                             record.get("uri", ""), record.get("mime", "*/*")))
                     except Exception as open_error:
+                        if getattr(android, "NoPlayer", None) and isinstance(
+                                open_error, android.NoPlayer):
+                            return self._json({"opened": False, "error": str(open_error)})
                         if android.is_activity_not_found(open_error):
                             android.run_on_main(lambda: android.share_content_uri(
                                 record.get("uri", ""), record.get("mime", "*/*")))
