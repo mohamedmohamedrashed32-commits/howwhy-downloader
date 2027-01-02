@@ -141,6 +141,11 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
+        if url.path.startswith("/api/"):
+            # Which of its own pages asked for what, and when. Without this line a
+            # page that has stopped asking looks exactly like a page that is being
+            # sent stale data.
+            log("api %s" % url.path)
         if url.path == "/boot":
             if not (self._host_ok() and self._same(query.get("t", [""])[0])):
                 return self._refuse()
