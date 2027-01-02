@@ -229,15 +229,54 @@ def detach_thread():
 
 
 # ----- activity process
+_ui_calls = []   # a Runnable must outlive the call that posts it
+
+
+def on_ui_thread(call, label=""):
+    """Run `call` on the activity's UI thread; inline when there is no Java to ask.
+
+    Android refuses a view touch from any other thread, and it says so only in the
+    log: `CalledFromWrongThreadException: Only the original thread that created a
+    view hierarchy can touch its views`. That is how the dark background was
+    silently lost and the app could flash white while the page loaded.
+    """
+    activity = getattr(_activity_class, "mActivity", None)
+    try:
+        from jnius import PythonJavaClass, java_method
+
+        class _Call(PythonJavaClass):
+            __javainterfaces__ = ["java/lang/Runnable"]
+            __javacontext__ = "app"
+
+            @java_method("()V")
+            def run(self):
+                try:
+                    call()
+                except Exception as error:   # a lost background is not a lost download
+                    log("%s failed on the UI thread: %r" % (label or "ui call", error))
+
+        posted = _Call()
+        _ui_calls.append(posted)
+        del _ui_calls[:-8]
+        activity.runOnUiThread(posted)
+        return True
+    except Exception as error:
+        log("%s: no UI thread to ask (%r); running it here" % (label or "ui call", error))
+        call()
+        return False
+
+
+def _paint_dark():
+    """The obsidian window and WebView background, so no white frame shows."""
+    _activity_class.mActivity.getWindow().setBackgroundDrawable(
+        _autoclass("android.graphics.drawable.ColorDrawable")(OBSIDIAN))
+    if _activity_class.mWebView is not None:
+        _activity_class.mWebView.setBackgroundColor(0xFF09090B)
+
+
 def load_url(url):
     _activity_class.mOpenExternalLinksInBrowser = True
-    try:
-        _activity_class.mActivity.getWindow().setBackgroundDrawable(
-            _autoclass("android.graphics.drawable.ColorDrawable")(OBSIDIAN))
-        if _activity_class.mWebView is not None:
-            _activity_class.mWebView.setBackgroundColor(0xFF09090B)
-    except Exception as error:
-        log("dark WebView background setup failed: %r" % (error,))
+    on_ui_thread(_paint_dark, "dark background")
     _activity_class.loadUrl(url)  # posts to the UI thread itself
 
 
