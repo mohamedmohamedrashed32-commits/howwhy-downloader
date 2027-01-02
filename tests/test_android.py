@@ -195,7 +195,7 @@ class AndroidTest(TempHomeTest):
         clip = fake.get("android.content.ClipData")
         clip.newRawUri.assert_called_once()
         label, given = clip.newRawUri.call_args[0]
-        self.assertIsInstance(label, str, "the label is a Python string, never a cast")
+        self.assertIsInstance(label, str, "the label goes in as a java.lang.String")
         self.assertIs(given, Uri.parse.return_value,
                       "newRawUri must get the Uri object itself, not a Parcelable")
 
@@ -217,6 +217,18 @@ class AndroidTest(TempHomeTest):
         self.assertTrue(android.open_content_uri(
             "content://media/external/downloads/9", "video/mp4"))
         context.startActivity.assert_called_once()
+
+    def test_the_chooser_title_is_a_java_string(self):
+        # createChooser is static: a Python str found no overload and threw
+        # "No static methods called createChooser in android/content/Intent
+        # matching your arguments". The title has to arrive as a java.lang.String.
+        fake = self.java(in_service=True)
+        android.share_content_uri("content://media/external/downloads/9", "video/mp4")
+        Intent = fake.get("android.content.Intent")
+        Intent.createChooser.assert_called_once()
+        _intent, title = Intent.createChooser.call_args[0]
+        self.assertIsInstance(title, str, "the fake String class returns the text")
+        self.assertEqual(title, "مشاركة الملف")
 
     def test_the_dark_webview_colour_is_a_signed_int(self):
         # setBackgroundColor(int) has one overload, (I)V. 0xFF09090B is
