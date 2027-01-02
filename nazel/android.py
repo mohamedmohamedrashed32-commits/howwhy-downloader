@@ -877,6 +877,21 @@ def get_shared_text():
 
 
 
+def _uri_text(value):
+    """A uri as the string Android itself would print.
+
+    str() on a pyjnius Uri gives the Python repr - "<android.net.Uri at 0x...
+    jclass=android/net/Uri jself=...>" - and that string is not a uri. It was
+    being stored in the download record, so the cleanup delete after a finished
+    transfer threw IllegalArgumentException: Unknown URL and the job ended
+    "failed" over a complete file, and the share sheet was handed the same
+    garbage. toString() is what the record needs.
+    """
+    if value is None:
+        return ""
+    return str(value.toString() if hasattr(value, "toString") else value)
+
+
 def clipboard_text():
     """The clipboard's text, read only when the user taps paste."""
     host = _service or _context
@@ -1000,7 +1015,7 @@ def save_to_downloads(source, kind="video", folder="Nazel"):
         except Exception as error:
             # A display-name lookup is advisory; a completed MediaStore write wins.
             log("could not resolve MediaStore display name: %r" % (error,))
-        return {"uri": str(uri), "display_name": resolved_name,
+        return {"uri": _uri_text(uri), "display_name": resolved_name,
                 "mime": MIME.get(source.suffix.lower()) or
                         mimetypes.guess_type(source.name)[0] or "application/octet-stream"}
     except Exception:
@@ -1129,7 +1144,7 @@ def request_delete(uri, record_id):
     # depend on resolving an app class from a worker thread at all.
     intent = Intent()
     intent.setClassName(_context, "com.nazel.downloader.DeleteActivity")
-    intent.putExtra("uri", str(uri))
+    intent.putExtra("uri", _uri_text(uri))
     intent.putExtra("id", str(record_id))
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     _context.startActivity(intent)
