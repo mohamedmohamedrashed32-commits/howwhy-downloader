@@ -737,3 +737,35 @@ class NotificationActionTest(TempHomeTest):
         with mock.patch.object(android, "log") as said:
             self.assertFalse(android._add_action(builder, 42, "إيقاف", mock.MagicMock(name="pending")))
         self.assertTrue(any("unavailable" in str(call) for call in said.call_args_list))
+
+
+class UiThreadTest(TempHomeTest):
+    """A view touched from a Python thread is refused by Android, silently."""
+
+    def java(self):
+        fake = FakeJava(False)
+        patcher = mock.patch.dict(sys.modules, {"jnius": fake.module})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("_activity_class", "_context", "_service", "_loader", "_main_thread"):
+            reset = mock.patch.object(android, name, None)
+            reset.start()
+            self.addCleanup(reset.stop)
+        cache = mock.patch.object(android, "_app_classes", {})
+        cache.start()
+        self.addCleanup(cache.stop)
+        android.init()
+        return fake
+
+    def test_the_call_still_happens_when_there_is_no_runnable_to_post(self):
+        fake = self.java()          # this fake jnius has no PythonJavaClass
+        done = []
+        with mock.patch.object(android, "log") as said:
+            self.assertFalse(android.on_ui_thread(lambda: done.append(1), "test call"))
+        self.assertEqual(done, [1])
+        self.assertTrue(any("no UI thread" in str(call) for call in said.call_args_list))
+
+    def test_load_url_still_loads_the_page(self):
+        fake = self.java()
+        android.load_url("http://127.0.0.1:1/boot?t=x")
+        fake.activity.loadUrl.assert_called_once_with("http://127.0.0.1:1/boot?t=x")
