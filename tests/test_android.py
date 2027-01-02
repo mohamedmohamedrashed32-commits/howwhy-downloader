@@ -218,6 +218,15 @@ class AndroidTest(TempHomeTest):
             "content://media/external/downloads/9", "video/mp4"))
         context.startActivity.assert_called_once()
 
+    def test_the_chooser_prints_the_file_name_and_not_the_uri_object(self):
+        # With an empty clip label the sheet printed the parcelable proxy's repr:
+        # "Uri jself=<LocalRef obj=...>>". The label is the file's own name.
+        fake = self.java(in_service=True)
+        android.share_content_uri("content://media/external/downloads/9", "video/mp4", "clip.mp4")
+        clip = fake.get("android.content.ClipData")
+        label, _uri = clip.newRawUri.call_args[0]
+        self.assertEqual(label, "clip.mp4")
+
     def test_the_chooser_title_is_a_java_string(self):
         # createChooser is static: a Python str found no overload and threw
         # "No static methods called createChooser in android/content/Intent

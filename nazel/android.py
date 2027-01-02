@@ -814,8 +814,14 @@ def _java_text(text):
     return _autoclass("java.lang.String")(str(text))
 
 
-def share_content_uri(uri, mime="*/*"):
-    """Share a MediaStore item without exposing a filesystem path."""
+def share_content_uri(uri, mime="*/*", label=""):
+    """Share a MediaStore item without exposing a filesystem path.
+
+    `label` is what the chooser prints next to the item. Left empty, Android falls
+    back to the uri object itself, and what it printed was the Python repr of the
+    parcelable proxy: "Uri jself=<LocalRef obj=...>>". The file's own name is the
+    only thing worth showing there.
+    """
     if _context is None:
         raise OSError("Android context is not ready")
     Intent = _autoclass("android.content.Intent")
@@ -836,7 +842,7 @@ def share_content_uri(uri, mime="*/*"):
     # 'android/net/Uri'"), which the endpoint reported as "the file is missing".
     # The label stays a Python string: newRawUri has one overload, and cast()
     # refuses a str ("Cannot convert str to jnius.JavaClass").
-    intent.setClipData(ClipData.newRawUri(_java_text(""), parsed))
+    intent.setClipData(ClipData.newRawUri(_java_text(label or ""), parsed))
     # createChooser is static, and a static call with a Python str does not match
     # (Intent, CharSequence): "No static methods called createChooser in
     # android/content/Intent matching your arguments, requested: (<Intent>, '...')".
